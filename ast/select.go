@@ -39,6 +39,7 @@ type TableRef struct {
 	// partition selection PARTITION (p0, p1).
 	IndexHints []IndexHint
 	Partitions []string
+	SubParts   []string // SUBPARTITION (sp0, sp1)
 
 	// RefSubquery
 	Subquery *SelectStmt

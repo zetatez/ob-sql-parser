@@ -29,6 +29,8 @@ go test ./gparser/ -run 'TestExtraRoundTrip/`select`' -v  # 单个子用例
 | `gparser/corpus_test.go`         | `TestOfficialCorpus`（官方 4.2.5 82 分支 × parse+round-trip+JSON 三重）                                                          | 语句面全量对照                                  |
 | `gparser/coverage_test.go`       | `TestCoverageSupported`(~50)/`Unsupported`                                                                                       | 覆盖矩阵"活文档"断言                            |
 | `gparser/version_corpus_test.go` | `TestVersionCorpus`（4.2.5 严格）                                                                                                | 版本门控回归                                    |
+| `gparser/partition425_test.go`   | `TestCreateTablePartition425`(40+)/`TestCreateTableOptions425`(30+)/`TestAlterTablePartition425`(20)                              | 4.2.5 分区策略/表选项/分区运维                  |
+| `gparser/statement425_test.go`   | `TestPartitionSelection425`/`TestRandomPartition425`/`TestFunctionalIndex425`                                                     | 分区选择与函数索引                              |
 | `gparser/span_test.go`           | `TestExpressionSpans`                                                                                                            | 表达式级 Span 精确列号                          |
 | `gparser/pretty_test.go`         | `TestPrettyFormat`                                                                                                               | 多行输出可再解析且幂等                          |
 | `json/json_test.go`              | 45+ 语句 JSON 双向、`Dump`、`UnknownKind`、`MarshalIndent`、`Write`、错误路径                                                    | AST 与 JSON                                        |
@@ -94,12 +96,12 @@ go vet ./...             # 无输出
 staticcheck ./...        # 无告警（U1000 等已清零）
 cd gparser && go generate # 可复现；grep -c reduceSpan sql.go == 1
 
-冲突：24 shift/reduce、0 reduce/reduce（官方文法固有；默认移进优先 = 期望语义，
+冲突：30 shift/reduce、0 reduce/reduce（官方文法固有；默认移进优先 = 期望语义，
 已由 round-trip/语料覆盖兜底）
 
 语句覆盖（go test ./... -cover，各包自带测试口径）：
-  token 100% · version 95.2% · feature 86% · gparser 84.1% · ast 79.3%
-  visitor 73.7% · lexer 73.1% · 根包 65.4% · json 59.8% · formatter 48.4%
+  token 100% · version 95.2% · feature 86% · gparser 84.1% · ast 76.1%
+  lexer 73.8% · visitor 73.7% · 根包 65.4% · json 60.7% · formatter 41.8%
 语句面（官方 4.2.5 的 91 个 stmt 分支 + 5.x 26 个）：100% 有用例。
 说明：gparser 生成文件带 //line yaccpar 引用，无法用 -coverpkg 跨包合并；
 上表为"各包自带测试"口径。

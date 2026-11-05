@@ -73,6 +73,7 @@ type ConstraintDef struct {
 type TableOption struct {
 	Name  string
 	Value string
+	Expr  Expression // 以表达式取值的选项，如 TTL = expr
 }
 
 // CreateTableStmt is CREATE [TEMPORARY] TABLE.
@@ -99,6 +100,7 @@ const (
 	PartitionListColumns  PartitionByKind = "LIST COLUMNS"
 	PartitionHash         PartitionByKind = "HASH"
 	PartitionKey          PartitionByKind = "KEY"
+	PartitionRandom       PartitionByKind = "RANDOM"
 )
 
 // PartitionSpec is a PARTITION BY clause on CREATE TABLE.
@@ -109,13 +111,16 @@ type PartitionSpec struct {
 	Count      Expression    // PARTITIONS n
 	Auto       bool          // PARTITIONS AUTO
 	Size       Expression    // PARTITION SIZE n (auto partition)
+	SplitSize  Expression    // SIZE ('1G') 自动分裂 tablet 大小（RANGE/RANGE COLUMNS）
 	Partitions []PartitionDef
 
 	// SUBPARTITION BY ...
-	SubKind    PartitionByKind
-	SubExpr    Expression
-	SubColumns []*Identifier
-	SubCount   Expression
+	SubKind       PartitionByKind
+	SubExpr       Expression
+	SubColumns    []*Identifier
+	SubCount      Expression
+	SubTemplate   bool           // SUBPARTITION TEMPLATE
+	SubPartitions []PartitionDef // SUBPARTITION TEMPLATE 中定义的模板子分区
 }
 
 // PartitionDef is one PARTITION p... definition.
@@ -124,6 +129,7 @@ type PartitionDef struct {
 	ValueKind string // "LESS THAN" or "IN"
 	Values    []Expression
 	MaxValue  bool // VALUES LESS THAN MAXVALUE (无括号)
+	Default   bool // VALUES IN (DEFAULT) 默认分区
 	Options   []TableOption
 	Subs      []PartitionDef // 分区内 SUBPARTITION sp0, sp1
 }
@@ -359,7 +365,8 @@ type IndexCol struct {
 	Name     *Identifier
 	Length   Expression // a(10)
 	Desc     bool
-	HasOrder bool // 显式 ASC/DESC
+	HasOrder bool       // 显式 ASC/DESC
+	Expr     Expression // 函数索引列：KEY idx ((expr))
 }
 
 // DropTableStmt is DROP TABLE.
@@ -394,13 +401,16 @@ const (
 	AlterSetDefault     AlterActionKind = "ALTER COLUMN SET DEFAULT"
 	AlterDropDefault    AlterActionKind = "ALTER COLUMN DROP DEFAULT"
 
-	AlterAddPartition        AlterActionKind = "ADD PARTITION"
-	AlterDropPartition       AlterActionKind = "DROP PARTITION"
-	AlterTruncatePartition   AlterActionKind = "TRUNCATE PARTITION"
-	AlterCoalescePartition   AlterActionKind = "COALESCE PARTITION"
-	AlterExchangePartition   AlterActionKind = "EXCHANGE PARTITION"
-	AlterReorganizePartition AlterActionKind = "REORGANIZE PARTITION"
-	AlterRemovePartitioning  AlterActionKind = "REMOVE PARTITIONING"
+	AlterAddPartition         AlterActionKind = "ADD PARTITION"
+	AlterDropPartition        AlterActionKind = "DROP PARTITION"
+	AlterTruncatePartition    AlterActionKind = "TRUNCATE PARTITION"
+	AlterAddSubpartition      AlterActionKind = "ADD SUBPARTITION"
+	AlterDropSubpartition     AlterActionKind = "DROP SUBPARTITION"
+	AlterTruncateSubpartition AlterActionKind = "TRUNCATE SUBPARTITION"
+	AlterCoalescePartition    AlterActionKind = "COALESCE PARTITION"
+	AlterExchangePartition    AlterActionKind = "EXCHANGE PARTITION"
+	AlterReorganizePartition  AlterActionKind = "REORGANIZE PARTITION"
+	AlterRemovePartitioning   AlterActionKind = "REMOVE PARTITIONING"
 
 	AlterAddColumns         AlterActionKind = "ADD COLUMNS"
 	AlterConvertCharset     AlterActionKind = "CONVERT TO CHARACTER SET"
@@ -458,6 +468,7 @@ type AlterAction struct {
 	All           bool
 	Count         Expression
 	With          *Identifier
+	PartitionName string // MODIFY PARTITION p ADD SUBPARTITION
 	Validation    string // EXCHANGE PARTITION ... [WITH|WITHOUT] VALIDATION
 }
 
@@ -471,5 +482,6 @@ type AlterTableStmt struct {
 // TruncateStmt is TRUNCATE TABLE.
 type TruncateStmt struct {
 	Base
-	Table *Identifier
+	Table      *Identifier
+	Partitions []string // TRUNCATE TABLE t PARTITION (p0, p1)
 }

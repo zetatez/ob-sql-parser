@@ -189,6 +189,8 @@ func newNode(kind string) ast.Node {
 		return &ast.ParamMarker{}
 	case "ParenExpr":
 		return &ast.ParenExpr{}
+	case "TupleExpr":
+		return &ast.TupleExpr{}
 	case "PLBlock":
 		return &ast.PLBlock{}
 	case "PLCursorDeclStmt":

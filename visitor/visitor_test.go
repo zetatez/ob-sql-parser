@@ -62,6 +62,47 @@ func TestWalkStatements(t *testing.T) {
 	}
 }
 
+func TestWalkPartitionSpec(t *testing.T) {
+	// CREATE TABLE t (a INT) PARTITION BY RANGE COLUMNS (a)
+	//   SIZE ('1G') SUBPARTITION BY HASH (a)
+	//   SUBPARTITION TEMPLATE (SUBPARTITION sp0 VALUES LESS THAN (5))
+	//   (PARTITION p0 VALUES LESS THAN (10))
+	// Every expression-bearing partition field must be reachable from Children().
+	col := &ast.Identifier{Parts: []string{"a"}}
+	stmt := &ast.CreateTableStmt{
+		Table: &ast.Identifier{Parts: []string{"t"}},
+		Partition: &ast.PartitionSpec{
+			Kind:      ast.PartitionRangeColumns,
+			Columns:   []*ast.Identifier{col},
+			SplitSize: &ast.Literal{Value: "'1G'"},
+			SubKind:   ast.PartitionHash,
+			SubExpr:   col,
+			SubCount:  &ast.Literal{Value: "2"},
+			SubPartitions: []ast.PartitionDef{{
+				Name:     "sp0",
+				Values:   []ast.Expression{&ast.Literal{Value: "5"}},
+				MaxValue: false,
+			}},
+			Partitions: []ast.PartitionDef{{
+				Name:     "p0",
+				Values:   []ast.Expression{&ast.TupleExpr{Items: []ast.Expression{&ast.Literal{Value: "10"}}}},
+				MaxValue: true,
+			}},
+		},
+	}
+	ast.Finalize(stmt)
+	var kinds []string
+	visitor.Walk(stmt, visitor.FuncVisitor(func(n ast.Node) visitor.Visitor {
+		kinds = append(kinds, string(n.NodeKind()))
+		return visitor.NoOpVisitor{}
+	}))
+	for _, want := range []string{"CreateTableStmt", "Identifier", "Literal", "TupleExpr"} {
+		if !contains(kinds, want) {
+			t.Errorf("kinds %v missing %s", kinds, want)
+		}
+	}
+}
+
 func TestFuncVisitorAndNoOp(t *testing.T) {
 	v := visitor.FuncVisitor(func(n ast.Node) visitor.Visitor { return visitor.NoOpVisitor{} })
 	var ran bool

@@ -70,6 +70,10 @@ const (
 	LPAREN2 // sentinel, unused
 
 	OTHER // falls through as illegal or custom
+
+	// JSON operators.
+	JSON_EXTRACT         // ->
+	JSON_EXTRACT_UNQUOTE // ->>
 )
 
 var typeNames = map[Type]string{
@@ -84,6 +88,7 @@ var typeNames = map[Type]string{
 	POW: "POW", SHL: "SHL", SHR: "SHR", AMP: "AMP", BITOR: "BITOR", TILDE: "TILDE",
 	EQ: "EQ", NE: "NE", LT: "LT", GT: "GT", LE: "LE", GE: "GE", EQEQ: "EQEQ",
 	ASSIGN: "ASSIGN", NULLSAFE_EQ: "NULLSAFE_EQ", OTHER: "OTHER",
+	JSON_EXTRACT: "JSON_EXTRACT", JSON_EXTRACT_UNQUOTE: "JSON_EXTRACT_UNQUOTE",
 }
 
 func (t Type) String() string {

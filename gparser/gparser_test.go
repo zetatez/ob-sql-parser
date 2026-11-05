@@ -368,6 +368,50 @@ func TestExtraRoundTrip(t *testing.T) {
 		"CREATE TABLE t (id INT) PARTITION BY HASH (id) PARTITIONS 4 SUBPARTITION BY HASH (id) SUBPARTITIONS 2",
 		"CREATE TABLE t (id INT) PARTITION BY LIST (id) (PARTITION p0 VALUES IN (1, 2) COMMENT=cmt)",
 		"CREATE TABLE t (id INT) PARTITION BY RANGE (id) (PARTITION p0 VALUES LESS THAN (10) TABLEGROUP = tg1, PARTITION p1 VALUES LESS THAN (MAXVALUE) TABLEGROUP tg1)",
+		// subpartition template / RANGE|LIST 子分区
+		"CREATE TABLE t (id INT) PARTITION BY RANGE (id) SUBPARTITION BY HASH (id) SUBPARTITION TEMPLATE (SUBPARTITION sp0, SUBPARTITION sp1) (PARTITION p0 VALUES LESS THAN (10))",
+		"CREATE TABLE t (id INT) PARTITION BY RANGE COLUMNS (id) SUBPARTITION BY RANGE COLUMNS (id) SUBPARTITION TEMPLATE (SUBPARTITION sp0 VALUES LESS THAN (5), SUBPARTITION sp1 VALUES LESS THAN MAXVALUE) (PARTITION p0 VALUES LESS THAN (10))",
+		"CREATE TABLE t (id INT) PARTITION BY LIST (id) SUBPARTITION BY LIST (id) (PARTITION p0 VALUES IN (1, 2) (SUBPARTITION sp0 VALUES IN (1), SUBPARTITION sp1 VALUES IN (2)))",
+		"CREATE TABLE t (id INT) PARTITION BY RANGE (id) SUBPARTITION BY RANGE (id) SUBPARTITIONS 4 (PARTITION p0 VALUES LESS THAN (10))",
+		"CREATE TABLE t (a INT, b INT) PARTITION BY RANGE COLUMNS (a, b) (PARTITION p0 VALUES LESS THAN (10, 100))",
+		// "template" 在非 SUBPARTITION 语境仍是普通标识符
+		"CREATE TABLE t (template INT) PARTITION BY HASH (template) PARTITIONS 2",
+		// 常用表级/分区级选项
+		"CREATE TABLE t (id INT) ENGINE=InnoDB MAX_ROWS=100 REPLICA_NUM=3 PROGRESSIVE_MERGE_NUM=1 PCTFREE=10 BLOCK_SIZE=16384 COMPRESSION='zstd' ROW_FORMAT=DYNAMIC USE_BLOOM_FILTER=FALSE",
+		"CREATE TABLE t (id INT) PARTITION BY RANGE (id) (PARTITION p0 VALUES LESS THAN (10) MAX_ROWS=100 COMPRESSION='zstd', PARTITION p1 VALUES LESS THAN MAXVALUE)",
+		// 线上常见写法：字符集 + 列分区 + 模板子分区
+		"CREATE TABLE t (id INT, gmt_create DATETIME) DEFAULT CHARSET=utf8mb4 PARTITION BY RANGE COLUMNS (gmt_create) SUBPARTITION BY HASH (id) SUBPARTITION TEMPLATE (SUBPARTITION sp0, SUBPARTITION sp1) (PARTITION p0 VALUES LESS THAN ('2024-01-01'), PARTITION pmax VALUES LESS THAN MAXVALUE)",
+		"CREATE TABLE t (id INT) PARTITION BY KEY () PARTITIONS 4",
+		"CREATE TABLE t (a INT, b VARCHAR(10)) PARTITION BY LIST COLUMNS (a, b) (PARTITION p0 VALUES IN ((1, 'x'), (2, 'y')))",
+		// 线上真实建表：聚集索引 + 时间列 RANGE COLUMNS + 模板子分区
+		"CREATE TABLE t (id BIGINT NOT NULL AUTO_INCREMENT, gmt_create DATETIME NOT NULL, PRIMARY KEY (id)) DEFAULT CHARSET=utf8mb4 PARTITION BY RANGE COLUMNS (gmt_create) SUBPARTITION BY HASH (id) SUBPARTITION TEMPLATE (SUBPARTITION sp0, SUBPARTITION sp1, SUBPARTITION sp2, SUBPARTITION sp3, SUBPARTITION sp4, SUBPARTITION sp5, SUBPARTITION sp6, SUBPARTITION sp7) (PARTITION p202401 VALUES LESS THAN ('2024-02-01'), PARTITION pmax VALUES LESS THAN MAXVALUE)",
+		"CREATE TABLE t (id INT) PARTITION BY RANGE (id) (PARTITION p0 VALUES LESS THAN (100) TABLESPACE ts1, PARTITION p1 VALUES LESS THAN (200) TABLESPACE ts2)",
+		"CREATE TABLE t (id INT) PARTITION BY RANGE (id) (PARTITION p0 VALUES LESS THAN (100) (SUBPARTITION sp0 VALUES LESS THAN (10), SUBPARTITION sp1 VALUES LESS THAN (20)))",
+		// 分区级选项、多列 MAXVALUE、模板 + 命名分区混用
+		"CREATE TABLE t (id INT) PARTITION BY RANGE (id) (PARTITION p0 VALUES LESS THAN (10) MAX_ROWS=100 MIN_ROWS=1 PCTFREE=5 ENGINE=InnoDB)",
+		"CREATE TABLE t (a INT, b INT) PARTITION BY RANGE COLUMNS (a, b) (PARTITION p0 VALUES LESS THAN (10, MAXVALUE), PARTITION p1 VALUES LESS THAN (MAXVALUE, MAXVALUE))",
+		"CREATE TABLE t (id INT) PARTITION BY HASH (id) PARTITIONS 4 SUBPARTITION BY KEY (id) SUBPARTITION TEMPLATE (SUBPARTITION sp0, SUBPARTITION sp1)",
+		"CREATE TABLE t (id INT) PARTITION BY LIST (id) SUBPARTITION BY HASH (id) SUBPARTITIONS 2 (PARTITION p0 VALUES IN (1, 2), PARTITION p1 VALUES IN (3))",
+		"ALTER TABLE t ADD PARTITION (PARTITION p2 VALUES LESS THAN (20) (SUBPARTITION s0, SUBPARTITION s1))",
+		"ALTER TABLE t ADD PARTITION (PARTITION p2 VALUES LESS THAN (20) MAX_ROWS=100)",
+		"ALTER TABLE t REORGANIZE PARTITION p0 INTO (PARTITION p0 VALUES LESS THAN (5), PARTITION p1 VALUES LESS THAN (10))",
+		// 子分区策略：RANGE/LIST [COLUMNS] + 模板值 + 子分区选项
+		"CREATE TABLE t (a INT, b INT) PARTITION BY RANGE COLUMNS (a) SUBPARTITION BY RANGE COLUMNS (b) SUBPARTITION TEMPLATE (SUBPARTITION sp0 VALUES LESS THAN (10), SUBPARTITION sp1 VALUES LESS THAN (20)) (PARTITION p0 VALUES LESS THAN (100), PARTITION p1 VALUES LESS THAN (200))",
+		"CREATE TABLE t (id INT) PARTITION BY RANGE (id) SUBPARTITION BY LIST (id) SUBPARTITION TEMPLATE (SUBPARTITION sp0 VALUES IN (1, 2), SUBPARTITION sp1 VALUES IN (3)) (PARTITION p0 VALUES LESS THAN (10))",
+		"CREATE TABLE t (id INT) PARTITION BY RANGE (id) SUBPARTITION BY HASH (id) SUBPARTITIONS 2 SUBPARTITION TEMPLATE (SUBPARTITION sp0, SUBPARTITION sp1) (PARTITION p0 VALUES LESS THAN (10) (SUBPARTITION s0 TABLESPACE ts1))",
+		"CREATE TABLE t (id INT) PARTITION BY HASH (id) PARTITIONS 2 (PARTITION p0 ENGINE=InnoDB, PARTITION p1 ENGINE=InnoDB)",
+		// LIST 默认分区与 RANGE COLUMNS + PARTITIONS n
+		"CREATE TABLE t (id INT) PARTITION BY LIST (id) (PARTITION p0 VALUES IN (1, 2), PARTITION pdef VALUES IN (DEFAULT))",
+		"CREATE TABLE t (a INT) PARTITION BY RANGE COLUMNS (a) PARTITIONS 4 (PARTITION p0 VALUES LESS THAN (10), PARTITION p1 VALUES LESS THAN (20))",
+		// 子分区运维
+		"ALTER TABLE t DROP SUBPARTITION sp0, sp1",
+		"ALTER TABLE t TRUNCATE SUBPARTITION sp0",
+		"ALTER TABLE t MODIFY PARTITION p0 ADD SUBPARTITION (SUBPARTITION sp0, SUBPARTITION sp1)",
+		// 表选项关键字同名标识符仍按列名/表达式解析
+		"CREATE TABLE t (ttl INT, parallel INT, directory INT)",
+		"SELECT ttl, parallel, directory FROM t WHERE ttl = 1",
+		"CREATE TABLE t (id INT) PARTITION BY HASH (ttl) PARTITIONS 2",
+		"CREATE TABLE t (id INT) TTL = 1 + INTERVAL 1 DAY",
 		// SIGNAL / RESIGNAL / GET DIAGNOSTICS
 		"SIGNAL SQLSTATE '45000'",
 		"SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'oops', MYSQL_ERRNO = 100",
@@ -989,6 +1033,62 @@ func TestCreateAlterDeepCheck(t *testing.T) {
 	pd := st[0].(*ast.CreateTableStmt).Partition.Partitions[0]
 	if len(pd.Subs) != 2 || pd.Options[0].Name != "tablespace" {
 		t.Fatalf("partition subs/options: %+v", pd)
+	}
+	// SUBPARTITION TEMPLATE + 子分区 VALUES 回填
+	st = parseAll(t, "CREATE TABLE t (a INT) PARTITION BY RANGE (a) SUBPARTITION BY RANGE (a) SUBPARTITION TEMPLATE (SUBPARTITION sp0 VALUES LESS THAN (5), SUBPARTITION sp1 VALUES LESS THAN MAXVALUE) (PARTITION p0 VALUES LESS THAN (100))")
+	ps := st[0].(*ast.CreateTableStmt).Partition
+	if ps.SubKind != ast.PartitionRange || !ps.SubTemplate || len(ps.SubPartitions) != 2 {
+		t.Fatalf("subpartition template: %+v", ps)
+	}
+	if sp0 := ps.SubPartitions[0]; sp0.Name != "sp0" || sp0.ValueKind != "LESS THAN" || len(sp0.Values) != 1 {
+		t.Fatalf("template subpartition values: %+v", sp0)
+	}
+	if sp1 := ps.SubPartitions[1]; !sp1.MaxValue {
+		t.Fatalf("template subpartition maxvalue: %+v", sp1)
+	}
+	// RANGE/LIST COLUMNS 多列分区值（元组）
+	st = parseAll(t, "CREATE TABLE t (a INT, b VARCHAR(10)) PARTITION BY LIST COLUMNS (a, b) (PARTITION p0 VALUES IN ((1, 'x'), (2, 'y')))")
+	pd = st[0].(*ast.CreateTableStmt).Partition.Partitions[0]
+	if len(pd.Values) != 2 {
+		t.Fatalf("list columns values: %+v", pd)
+	}
+	if tup, ok := pd.Values[0].(*ast.TupleExpr); !ok || len(tup.Items) != 2 {
+		t.Fatalf("list columns value is not a tuple: %#v", pd.Values[0])
+	}
+	// KEY () 空列列表
+	st = parseAll(t, "CREATE TABLE t (a INT) PARTITION BY KEY () PARTITIONS 2")
+	if ps = st[0].(*ast.CreateTableStmt).Partition; ps.Kind != ast.PartitionKey || len(ps.Columns) != 0 {
+		t.Fatalf("key empty columns: %+v", ps)
+	}
+	// LIST ... VALUES IN (DEFAULT) 默认分区
+	st = parseAll(t, "CREATE TABLE t (a INT) PARTITION BY LIST (a) (PARTITION p0 VALUES IN (1), PARTITION pdef VALUES IN (DEFAULT))")
+	pd = st[0].(*ast.CreateTableStmt).Partition.Partitions[1]
+	if !pd.Default || len(pd.Values) != 0 || pd.ValueKind != "IN" {
+		t.Fatalf("list default partition: %+v", pd)
+	}
+	// RANGE COLUMNS 也接受 PARTITIONS n
+	st = parseAll(t, "CREATE TABLE t (a INT) PARTITION BY RANGE COLUMNS (a) PARTITIONS 4 (PARTITION p0 VALUES LESS THAN (10))")
+	if ps = st[0].(*ast.CreateTableStmt).Partition; ps.Count == nil || len(ps.Columns) != 1 || ps.Columns[0].Parts[0] != "a" {
+		t.Fatalf("range columns partitions count: %+v", ps)
+	}
+	// 子分区运维：DROP/TRUNCATE SUBPARTITION、MODIFY PARTITION ... ADD SUBPARTITION
+	// 名称列表会贪婪吃掉逗号，故 DROP/TRUNCATE SUBPARTITION 不能与其他 ALTER 动作并列（与 DROP PARTITION 一致）
+	st = parseAll(t, "ALTER TABLE t DROP SUBPARTITION sp0, sp1")
+	subActs := st[0].(*ast.AlterTableStmt).Actions
+	if subActs[0].Kind != ast.AlterDropSubpartition || len(subActs[0].Names) != 2 {
+		t.Fatalf("drop subpartition: %+v", subActs)
+	}
+	st = parseAll(t, "ALTER TABLE t TRUNCATE SUBPARTITION sp2")
+	if a := st[0].(*ast.AlterTableStmt).Actions[0]; a.Kind != ast.AlterTruncateSubpartition || a.Names[0] != "sp2" {
+		t.Fatalf("truncate subpartition: %+v", a)
+	}
+	st = parseAll(t, "ALTER TABLE t MODIFY PARTITION p0 ADD SUBPARTITION (SUBPARTITION sp0 VALUES LESS THAN (5), SUBPARTITION sp1 VALUES LESS THAN MAXVALUE)")
+	act := st[0].(*ast.AlterTableStmt).Actions[0]
+	if act.Kind != ast.AlterAddSubpartition || act.PartitionName != "p0" || len(act.PartitionDefs) != 2 {
+		t.Fatalf("modify partition add subpartition: %+v", act)
+	}
+	if act.PartitionDefs[0].Name != "sp0" || len(act.PartitionDefs[1].Values) != 0 || !act.PartitionDefs[1].MaxValue {
+		t.Fatalf("add subpartition defs: %+v", act.PartitionDefs)
 	}
 	// ALTER: IF NOT EXISTS / IF EXISTS / VISIBLE / FULLTEXT / SPATIAL / FORCE / repartition / ALGORITHM/LOCK/TABLESPACE
 	st = parseAll(t, "ALTER TABLE t ADD COLUMN IF NOT EXISTS c INT, DROP COLUMN IF EXISTS d, ALTER COLUMN e SET VISIBLE, ADD FULLTEXT INDEX f (a), ADD SPATIAL INDEX g (a), FORCE, PARTITION BY HASH (a) PARTITIONS 4, ALGORITHM = INPLACE, LOCK = SHARED")

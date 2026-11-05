@@ -193,14 +193,10 @@ func (f *formatter) tableRef(r *ast.TableRef) {
 	case ast.RefTable:
 		f.raw(f.ident(r.Name))
 		if len(r.Partitions) > 0 {
-			f.raw(" PARTITION (")
-			for i, p := range r.Partitions {
-				if i > 0 {
-					f.raw(", ")
-				}
-				f.raw(f.quoteIfNeeded(p))
-			}
-			f.raw(")")
+			f.partitionNames(r.Partitions, "PARTITION")
+		}
+		if len(r.SubParts) > 0 {
+			f.partitionNames(r.SubParts, "SUBPARTITION")
 		}
 		if r.HasAlias {
 			f.printf(" AS %s", f.quoteIfNeeded(r.Alias))

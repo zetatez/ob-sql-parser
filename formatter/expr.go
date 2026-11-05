@@ -52,6 +52,17 @@ func (f *formatter) exprString(e ast.Expression) string {
 		return "(" + Format(v.Query) + ")"
 	case *ast.ParenExpr:
 		return "(" + f.exprString(v.Expr) + ")"
+	case *ast.TupleExpr:
+		var sb strings.Builder
+		sb.WriteString("(")
+		for i, x := range v.Items {
+			if i > 0 {
+				sb.WriteString(", ")
+			}
+			sb.WriteString(f.exprString(x))
+		}
+		sb.WriteString(")")
+		return sb.String()
 	case *ast.MemberOfExpr:
 		var sb strings.Builder
 		sb.WriteString(f.exprString(v.Expr))

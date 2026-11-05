@@ -15,6 +15,7 @@ func (f *formatter) insertStmt(v *ast.InsertStmt) {
 		f.raw("IGNORE ")
 	}
 	f.printf("INTO %s", f.ident(v.Table))
+	f.partitionNames(v.Partitions, "PARTITION")
 	if len(v.Columns) > 0 {
 		f.raw(" (")
 		for i, c := range v.Columns {

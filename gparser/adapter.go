@@ -22,20 +22,25 @@ type Options struct {
 // stops (returns EOF) at a top-level semicolon so the driver can parse one
 // statement at a time.
 type obLexer struct {
-	toks        []token.Token
-	i           int
-	version     version.Version
-	features    *feature.Registry
-	err         error
-	last        token.Token
-	result      ast.Statement
-	param       int
-	inGrant     bool
-	atStart     bool
-	pendingUser bool
-	justEnded   bool // a statement just ended at ';' ; snapshot next token start
-	stmtStart   token.Position
-	results     []ast.Statement
+	toks          []token.Token
+	i             int
+	version       version.Version
+	features      *feature.Registry
+	err           error
+	last          token.Token
+	result        ast.Statement
+	param         int
+	inGrant       bool
+	atStart       bool
+	pendingUser   bool
+	pendingSub    bool // a SUBPARTITION keyword just came through; "template" is contextual
+	pendingCreate bool // a statement-initial CREATE just came through; next word may be TABLE
+	inCreateTable bool // inside CREATE TABLE, needed to recognize option-position keywords
+	depth         int  // paren depth inside CREATE TABLE
+	optsReady     bool // the CREATE TABLE column list has closed; table options may follow
+	justEnded     bool // a statement just ended at ';' ; snapshot next token start
+	stmtStart     token.Position
+	results       []ast.Statement
 }
 
 func newLexer(toks []token.Token, opts Options) *obLexer {
@@ -93,6 +98,7 @@ func (l *obLexer) Lex(lval *yySymType) int {
 		l.i++
 		l.inGrant = false
 		l.pendingUser = false
+		l.pendingCreate, l.inCreateTable, l.optsReady, l.depth = false, false, false, 0
 		l.justEnded = true
 		l.atStart = true
 		return ';'
@@ -113,6 +119,18 @@ func (l *obLexer) Lex(lval *yySymType) int {
 	if first && (term == GRANT || term == REVOKE || term == AUDIT || term == NOAUDIT) {
 		l.inGrant = true
 	}
+	// TEMPLATE is only a keyword right after SUBPARTITION, so a column or table
+	// named "template" keeps working as an identifier.
+	if term == SUBPARTITION {
+		l.pendingSub = true
+	} else if l.pendingSub {
+		if t.Type == token.IDENT && strings.EqualFold(t.Value, "template") {
+			term = TEMPLATE
+		}
+		l.pendingSub = false
+	}
+	// "data" is only a keyword for CREATE/DROP USER etc.; DATA DIRECTORY is
+	// handled below, inside the CREATE TABLE option position.
 	// USER/ROLE are context-sensitive: only the word right after a leading
 	// CREATE/DROP is the keyword, so "user" stays usable as an identifier.
 	if first && (term == CREATE || term == DROP || term == SET || term == LOAD || term == ALTER ||
@@ -142,6 +160,69 @@ func (l *obLexer) Lex(lval *yySymType) int {
 			l.pendingUser = false
 		}
 	}
+	// TTL / PARALLEL 只在 CREATE TABLE 的表选项位置（括号深度 0）是关键字，
+	// 列名、分区表达式或查询中的同名标识符仍按普通标识符处理。
+	if l.inCreateTable && l.optsReady && l.depth == 0 && t.Type == token.IDENT && term == NAME_OB {
+		switch strings.ToLower(t.Value) {
+		case "ttl":
+			term = TTL
+		case "parallel":
+			term = PARALLEL
+		}
+	}
+	// DATA/INDEX DIRECTORY 还会出现在分区/子分区定义的选项位置（深度 > 0）。
+	// 只在两词相邻出现时识别，避免误伤名为 data/directory 的标识符。
+	if l.inCreateTable && l.optsReady && t.Type == token.IDENT && term == NAME_OB {
+		switch strings.ToLower(t.Value) {
+		case "data":
+			if l.i < len(l.toks) && l.toks[l.i].Type == token.IDENT &&
+				strings.EqualFold(l.toks[l.i].Value, "directory") {
+				term = DATA
+			}
+		case "directory":
+			if l.i >= 2 && l.toks[l.i-2].Type == token.IDENT {
+				switch strings.ToLower(l.toks[l.i-2].Value) {
+				case "data", "index":
+					term = DIRECTORY
+				}
+			}
+		}
+	}
+	// 追踪 CREATE TABLE 的括号深度，列定义列表闭合后进入表选项位置。
+	switch term {
+	case '(':
+		l.depth++
+	case ')':
+		if l.depth > 0 {
+			l.depth--
+		}
+		if l.inCreateTable && l.depth == 0 {
+			l.optsReady = true
+		}
+	case AS:
+		if l.inCreateTable {
+			// CREATE TABLE ... AS SELECT：其后是查询，不再按表选项解释标识符。
+			l.inCreateTable = false
+		}
+	}
+	// CREATE [TEMPORARY|EXTERNAL] TABLE 之后才启用表选项上下文。
+	if first && term == CREATE {
+		l.pendingCreate = true
+	} else if l.pendingCreate {
+		if t.Type == token.IDENT {
+			switch strings.ToLower(t.Value) {
+			case "temporary", "external":
+				// 继续等待 TABLE
+			case "table":
+				l.inCreateTable, l.optsReady, l.depth = true, false, 0
+				l.pendingCreate = false
+			default:
+				l.pendingCreate = false
+			}
+		} else {
+			l.pendingCreate = false
+		}
+	}
 	return term
 }
 
@@ -150,6 +231,12 @@ func (l *obLexer) mapToken(t token.Token, lval *yySymType) int {
 	case token.IDENT:
 		word := t.Value
 		low := strings.ToLower(word)
+		// Quoted identifiers are never keywords, even if their text matches one
+		// (e.g. `index`, `order`, `data`). Literal keeps the original quoting.
+		if lit := t.Literal; lit != "" && (lit[0] == '`' || lit[0] == '"') {
+			lval.node = &ast.Identifier{Parts: []string{word}}
+			return NAME_OB
+		}
 		// Inside a GRANT/REVOKE privilege list, most words are privilege names
 		// (SELECT, INSERT, CREATE, ...) and must be treated as identifiers until
 		// the ON keyword ends the list.
@@ -271,6 +358,10 @@ func (l *obLexer) mapToken(t token.Token, lval *yySymType) int {
 		return SHIFT_LEFT
 	case token.SHR:
 		return SHIFT_RIGHT
+	case token.JSON_EXTRACT:
+		return JSON_EXTRACT
+	case token.JSON_EXTRACT_UNQUOTE:
+		return JSON_EXTRACT_UNQUOTE
 	case token.OTHER:
 		switch t.Literal {
 		case "||":

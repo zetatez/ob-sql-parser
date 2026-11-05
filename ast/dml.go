@@ -13,6 +13,7 @@ type InsertStmt struct {
 	Mods        string // "","LOW_PRIORITY","HIGH_PRIORITY","DELAYED"
 	Ignore      bool
 	Table       *Identifier
+	Partitions  []string // INSERT ... PARTITION (p0, p1)
 	Columns     []*Identifier
 	Rows        [][]Expression
 	Source      *SelectStmt

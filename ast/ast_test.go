@@ -118,6 +118,7 @@ var factories = map[string]func() ast.Node{
 	"MLogStmt":                func() ast.Node { return &ast.MLogStmt{} },
 	"ParamMarker":             func() ast.Node { return &ast.ParamMarker{} },
 	"ParenExpr":               func() ast.Node { return &ast.ParenExpr{} },
+	"TupleExpr":               func() ast.Node { return &ast.TupleExpr{} },
 	"PLBlock":                 func() ast.Node { return &ast.PLBlock{} },
 	"PLCaseStmt":              func() ast.Node { return &ast.PLCaseStmt{} },
 	"PLConditionDeclStmt":     func() ast.Node { return &ast.PLConditionDeclStmt{} },

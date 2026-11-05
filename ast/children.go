@@ -70,6 +70,7 @@ func (n *GroupingSetExpr) Children() []Node {
 
 func (n *SubqueryExpr) Children() []Node { return childrenOf(n.Query) }
 func (n *ParenExpr) Children() []Node    { return childrenOf(n.Expr) }
+func (n *TupleExpr) Children() []Node    { return enode(n.Items) }
 
 func (n *CreateDatabaseStmt) Children() []Node      { return nil }
 func (n *DropDatabaseStmt) Children() []Node        { return nil }
@@ -303,14 +304,24 @@ func (n *CreateTableStmt) Children() []Node {
 		out = append(out, childrenOf(k.Check)...)
 		out = append(out, idNodes([]*Identifier{k.RefTable})...)
 		out = append(out, idNodes(k.RefColumns)...)
+		for _, c := range k.IndexCols {
+			out = append(out, childrenOf(c.Expr)...)
+		}
 	}
 	if n.Select != nil {
 		out = append(out, n.Select)
 	}
 	if n.Partition != nil {
-		out = append(out, childrenOf(n.Partition.Expr, n.Partition.Count)...)
+		out = append(out, childrenOf(n.Partition.Expr, n.Partition.Count, n.Partition.Size, n.Partition.SplitSize,
+			n.Partition.SubExpr, n.Partition.SubCount)...)
+		for _, pd := range n.Partition.SubPartitions {
+			out = append(out, enode(pd.Values)...)
+		}
 		for _, pd := range n.Partition.Partitions {
 			out = append(out, enode(pd.Values)...)
+			for _, sp := range pd.Subs {
+				out = append(out, enode(sp.Values)...)
+			}
 		}
 	}
 	return out
@@ -329,6 +340,15 @@ func (n *AlterTableStmt) Children() []Node {
 			out = append(out, childrenOf(a.Column.Default)...)
 		}
 		out = append(out, childrenOf(a.Default)...)
+		if a.Partition != nil {
+			out = append(out, childrenOf(a.Partition.Expr, a.Partition.Count, a.Partition.SubExpr, a.Partition.SubCount)...)
+		}
+		for _, pd := range a.PartitionDefs {
+			out = append(out, enode(pd.Values)...)
+			for _, sp := range pd.Subs {
+				out = append(out, enode(sp.Values)...)
+			}
+		}
 	}
 	return out
 }

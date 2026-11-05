@@ -52,6 +52,11 @@ func asIndexCol(name interface{}, desc interface{}, length interface{}) ast.Inde
 	return c
 }
 
+// asIndexColExpr builds a functional index column, written as ((expr)).
+func asIndexColExpr(expr interface{}, desc interface{}) ast.IndexCol {
+	return ast.IndexCol{Expr: asExpr(expr), Desc: asBool(desc), HasOrder: asBool(desc)}
+}
+
 // nullsOpt is the parsed NULLS FIRST/LAST ordering option.
 type nullsOpt struct {
 	has   bool
@@ -290,19 +295,14 @@ type autoPart struct {
 	size ast.Expression
 }
 
-func asAutoPart(v interface{}) autoPart {
-	if a, ok := v.(autoPart); ok {
-		return a
-	}
-	return autoPart{}
-}
-
 // subSpec is a parsed SUBPARTITION BY clause.
 type subSpec struct {
-	kind  ast.PartitionByKind
-	expr  ast.Expression
-	cols  []*ast.Identifier
-	count ast.Expression
+	kind     ast.PartitionByKind
+	expr     ast.Expression
+	cols     []*ast.Identifier
+	count    ast.Expression
+	template bool               // SUBPARTITION TEMPLATE
+	subs     []ast.PartitionDef // 模板中定义的子分区
 }
 
 func asSubSpec(v interface{}) subSpec {
@@ -312,11 +312,67 @@ func asSubSpec(v interface{}) subSpec {
 	return subSpec{}
 }
 
+// partitionOpts collects the order-independent options of a PARTITION BY
+// clause: PARTITION SIZE ... PARTITIONS AUTO, PARTITIONS n, SIZE (...),
+// and the SUBPARTITION BY clause. OB accepts PARTITIONS and SUBPARTITION BY
+// in either order.
+type partitionOpts struct {
+	auto  autoPart
+	count ast.Expression
+	split ast.Expression
+	sub   subSpec
+}
+
+func asPartitionOpts(v interface{}) partitionOpts {
+	if p, ok := v.(partitionOpts); ok {
+		return p
+	}
+	return partitionOpts{}
+}
+
+func mergePartitionOpts(a, b partitionOpts) partitionOpts {
+	if b.auto.auto || b.auto.size != nil {
+		a.auto = b.auto
+	}
+	if b.count != nil {
+		a.count = b.count
+	}
+	if b.split != nil {
+		a.split = b.split
+	}
+	if b.sub.kind != "" {
+		a.sub = b.sub
+	}
+	return a
+}
+
+// newPartitionSpec assembles a PartitionSpec from the partition key parts and
+// the order-independent partition_opts.
+func newPartitionSpec(kind ast.PartitionByKind, expr ast.Expression, cols []*ast.Identifier, o partitionOpts, defs []ast.PartitionDef) *ast.PartitionSpec {
+	return &ast.PartitionSpec{
+		Kind:          kind,
+		Expr:          expr,
+		Columns:       cols,
+		Count:         o.count,
+		Auto:          o.auto.auto,
+		Size:          o.auto.size,
+		SplitSize:     o.split,
+		Partitions:    defs,
+		SubKind:       o.sub.kind,
+		SubExpr:       o.sub.expr,
+		SubColumns:    o.sub.cols,
+		SubCount:      o.sub.count,
+		SubTemplate:   o.sub.template,
+		SubPartitions: o.sub.subs,
+	}
+}
+
 // partitionValues is a parsed PARTITION VALUES clause.
 type partitionValues struct {
 	kind     string
 	values   []ast.Expression
 	maxValue bool // VALUES LESS THAN MAXVALUE（无括号）
+	def      bool // VALUES IN (DEFAULT)
 }
 
 // fkRef 是 FOREIGN KEY ... REFERENCES 的完整指。

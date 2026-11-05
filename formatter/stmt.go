@@ -828,6 +828,7 @@ func (f *formatter) stmt(s ast.Statement) {
 		f.alterTable(v)
 	case *ast.TruncateStmt:
 		f.printf("TRUNCATE TABLE %s", f.ident(v.Table))
+		f.partitionNames(v.Partitions, "PARTITION")
 	case *ast.ShowStmt:
 		f.showStmt(v)
 	case *ast.SetStmt:

@@ -172,6 +172,14 @@ func (l *Lexer) Next() (token.Token, error) {
 		l.advance()
 		return l.mkToken(token.PLUS, "+", start), nil
 	case '-':
+		if l.peekAt(1) == '>' {
+			if l.peekAt(2) == '>' {
+				l.advanceN(3)
+				return l.mkToken(token.JSON_EXTRACT_UNQUOTE, "->>", start), nil
+			}
+			l.advanceN(2)
+			return l.mkToken(token.JSON_EXTRACT, "->", start), nil
+		}
 		l.advance()
 		return l.mkToken(token.MINUS, "-", start), nil
 	case '*':

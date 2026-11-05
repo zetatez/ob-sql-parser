@@ -96,6 +96,7 @@ flowchart LR
 | `WITHOUT VALIDATION`（EXCHANGE）                                                  | 0     | 1     | 门控 `FExchangeValidation`(4.4) |
 | `GROUPING SETS / CUBE / ROLLUP`                                                   | 0     | 1     | 门控 `FGroupingSets`(4.4)       |
 | `ZEROFILL`/`NOWAIT`/`SKIP LOCKED`/`COLLATE`/`WITH ROLLUP`/`SUBPARTITION`          | 1     | 1     | 全版本                          |
+| `SUBPARTITION TEMPLATE`/`PARTITION BY RANDOM`/`PARTITIONS AUTO`                   | 1     | 1     | 全版本（4.0+ 即支持）            |
 | `QUALIFY`/`PROCEDURE ANALYSE`/`MEMBER OF`/`LOCK IN SHARE MODE`/`GENERATED ALWAYS` | 0     | 0     | 超集（coverage 第 10 节）            |
 
 ## 6. 已知边界

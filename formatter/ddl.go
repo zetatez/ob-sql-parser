@@ -65,6 +65,9 @@ func (f *formatter) partitionSpec(ps *ast.PartitionSpec) {
 		f.raw(" (")
 		f.expr(ps.Expr)
 		f.raw(")")
+	} else if ps.Kind == ast.PartitionKey || ps.Kind == ast.PartitionRange || ps.Kind == ast.PartitionRangeColumns {
+		// KEY ()/RANGE ()/RANGE COLUMNS () 的列列表可以为空，括号不能省。
+		f.raw(" ()")
 	}
 	if ps.Auto {
 		if ps.Size != nil {
@@ -76,6 +79,16 @@ func (f *formatter) partitionSpec(ps *ast.PartitionSpec) {
 		f.raw(" PARTITIONS ")
 		f.expr(ps.Count)
 	}
+	if ps.Kind == ast.PartitionRandom && ps.Size != nil {
+		f.raw(" SIZE (")
+		f.expr(ps.Size)
+		f.raw(")")
+	}
+	if ps.SplitSize != nil {
+		f.raw(" SIZE (")
+		f.expr(ps.SplitSize)
+		f.raw(")")
+	}
 	if ps.SubKind != "" {
 		f.raw(" SUBPARTITION BY ")
 		f.raw(string(ps.SubKind))
@@ -86,10 +99,22 @@ func (f *formatter) partitionSpec(ps *ast.PartitionSpec) {
 			f.raw(" (")
 			f.expr(ps.SubExpr)
 			f.raw(")")
+		} else if ps.SubKind == ast.PartitionKey {
+			f.raw(" ()")
 		}
 		if ps.SubCount != nil {
 			f.raw(" SUBPARTITIONS ")
 			f.expr(ps.SubCount)
+		}
+		if ps.SubTemplate {
+			f.raw(" SUBPARTITION TEMPLATE (")
+			for i := range ps.SubPartitions {
+				if i > 0 {
+					f.raw(", ")
+				}
+				f.subpartitionDef(&ps.SubPartitions[i])
+			}
+			f.raw(")")
 		}
 	}
 	if len(ps.Partitions) > 0 {
@@ -106,11 +131,39 @@ func (f *formatter) partitionSpec(ps *ast.PartitionSpec) {
 func (f *formatter) partitionDef(pd *ast.PartitionDef) {
 	f.raw("PARTITION ")
 	f.raw(f.quoteIfNeeded(pd.Name))
+	f.partitionValues(pd)
+	for _, o := range pd.Options {
+		f.tableOption(o)
+	}
+	if len(pd.Subs) > 0 {
+		f.raw(" (")
+		for i := range pd.Subs {
+			if i > 0 {
+				f.raw(", ")
+			}
+			f.subpartitionDef(&pd.Subs[i])
+		}
+		f.raw(")")
+	}
+}
+func (f *formatter) subpartitionDef(pd *ast.PartitionDef) {
+	f.raw("SUBPARTITION ")
+	f.raw(f.quoteIfNeeded(pd.Name))
+	f.partitionValues(pd)
+	for _, o := range pd.Options {
+		f.tableOption(o)
+	}
+}
+
+// partitionValues 渲染分区/子分区的 VALUES 子句。
+func (f *formatter) partitionValues(pd *ast.PartitionDef) {
 	if pd.ValueKind != "" {
 		f.raw(" VALUES ")
 		f.raw(pd.ValueKind)
 		if pd.MaxValue {
 			f.raw(" MAXVALUE")
+		} else if pd.Default {
+			f.raw(" (DEFAULT)")
 		} else {
 			f.raw(" (")
 			for i, v := range pd.Values {
@@ -121,22 +174,6 @@ func (f *formatter) partitionDef(pd *ast.PartitionDef) {
 			}
 			f.raw(")")
 		}
-	}
-	for _, o := range pd.Options {
-		f.tableOption(o)
-	}
-	if len(pd.Subs) > 0 {
-		f.raw(" (")
-		for i := range pd.Subs {
-			if i > 0 {
-				f.raw(", ")
-			}
-			f.raw("SUBPARTITION " + f.quoteIfNeeded(pd.Subs[i].Name))
-			for _, o := range pd.Subs[i].Options {
-				f.tableOption(o)
-			}
-		}
-		f.raw(")")
 	}
 }
 func (f *formatter) columnDef(c *ast.ColumnDef) string {
@@ -278,7 +315,11 @@ func (f *formatter) constraintDef(c *ast.ConstraintDef) string {
 			if i > 0 {
 				sb.WriteString(", ")
 			}
-			sb.WriteString(f.ident(col.Name))
+			if col.Expr != nil {
+				sb.WriteString("(" + f.exprString(col.Expr) + ")")
+			} else {
+				sb.WriteString(f.ident(col.Name))
+			}
 			if col.Length != nil {
 				sb.WriteString("(" + f.exprString(col.Length) + ")")
 			}
@@ -479,6 +520,17 @@ func (f *formatter) alterAction(a *ast.AlterAction) {
 		} else {
 			f.printf("%s %s", a.Kind, strings.Join(a.Names, ", "))
 		}
+	case ast.AlterDropSubpartition, ast.AlterTruncateSubpartition:
+		f.printf("%s %s", a.Kind, strings.Join(a.Names, ", "))
+	case ast.AlterAddSubpartition:
+		f.printf("MODIFY PARTITION %s ADD SUBPARTITION (", f.quoteIfNeeded(a.PartitionName))
+		for i := range a.PartitionDefs {
+			if i > 0 {
+				f.raw(", ")
+			}
+			f.subpartitionDef(&a.PartitionDefs[i])
+		}
+		f.raw(")")
 	case ast.AlterCoalescePartition:
 		f.raw("COALESCE PARTITION ")
 		if a.Count != nil {
@@ -617,7 +669,11 @@ func (f *formatter) indexColsParen(cols []ast.IndexCol) {
 		if i > 0 {
 			f.raw(", ")
 		}
-		f.raw(f.ident(c.Name))
+		if c.Expr != nil {
+			f.printf("(%s)", f.exprString(c.Expr))
+		} else {
+			f.raw(f.ident(c.Name))
+		}
 		if c.Length != nil {
 			f.printf("(%s)", f.exprString(c.Length))
 		}
@@ -632,8 +688,17 @@ func (f *formatter) indexColsParen(cols []ast.IndexCol) {
 
 // tableOption 渲染 CREATE TABLE 选项；TABLESPACE 不带等号。
 func (f *formatter) tableOption(o ast.TableOption) {
-	if o.Name == "tablespace" {
+	switch o.Name {
+	case "tablespace":
 		f.printf(" TABLESPACE %s", o.Value)
+		return
+	case "read only", "read write":
+		f.printf(" %s", stringsUpper(o.Name))
+		return
+	}
+	if o.Expr != nil {
+		f.printf(" %s=", stringsUpper(o.Name))
+		f.expr(o.Expr)
 		return
 	}
 	f.printf(" %s=%s", stringsUpper(o.Name), o.Value)
@@ -656,6 +721,22 @@ func (f *formatter) colsParen(cols []*ast.Identifier) {
 			f.raw(", ")
 		}
 		f.raw(f.ident(c))
+	}
+	f.raw(")")
+}
+
+// partitionNames prints a partition or subpartition selection list, e.g.
+// " PARTITION (p0, p1)". keyword is "PARTITION" or "SUBPARTITION".
+func (f *formatter) partitionNames(names []string, keyword string) {
+	if len(names) == 0 {
+		return
+	}
+	f.raw(" " + keyword + " (")
+	for i, p := range names {
+		if i > 0 {
+			f.raw(", ")
+		}
+		f.raw(f.quoteIfNeeded(p))
 	}
 	f.raw(")")
 }

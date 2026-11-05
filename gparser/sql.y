@@ -66,6 +66,10 @@ import (
 %token CALL OUT DO CONTINUE EXIT UNDO LEAVE ITERATE FOUND WITHOUT LOCKED VALIDATION NOWAIT
 %token SKIP
 %token <node> DIRECT_HINT
+// New tokens append here: goyacc numbers %token declarations in source order, so
+// inserting in the middle renumbers every later terminal (huge sql.go churn).
+%token TEMPLATE TTL PARALLEL DIRECTORY
+%token JSON_EXTRACT JSON_EXTRACT_UNQUOTE
 
 %type <node> stmt stmt_inner inner_stmt
 %type <node> call_stmt do_stmt proc_params proc_param_list proc_param proc_body opt_proc_mode
@@ -81,7 +85,7 @@ import (
 %type <node> where_opt group_opt group_list group_item opt_rollup having_opt opt_qualify window_opt window_list named_window for_opt
 %type <node> grouping_expr grouping_sets grouping_set opt_match_modifier
 %type <node> expr or_expr xor_expr and_expr not_expr bool_pri predicate bit_expr
-%type <node> bit_or bit_and shift_expr additive multiplicative power unary simple_expr
+%type <node> bit_or bit_and shift_expr additive multiplicative power unary json_expr simple_expr
 %type <node> expr_list in_expr comp_op
 %type <node> column_ref func_call call_args over_opt window_spec window_part_opt window_order_opt window_frame_opt frame_extent frame_bound
 %type <node> date_unit interval_expr cast_expr case_expr case_operand when_list else_opt literal
@@ -90,15 +94,15 @@ import (
 %type <node> update_stmt delete_stmt delete_mods using_opt table_ref_list
 %type <node> create_stmt create_table_tail create_def_list create_def column_def column_attrs_opt column_attr
 %type <node> opt_stored opt_as_select sequence_options sequence_option
-%type <node> table_constraint constraint_body table_options_opt table_option table_option_value
+%type <node> table_constraint constraint_body table_options_opt create_table_options table_option table_option_value
 %type <node> opt_if_not_exists opt_if_exists opt_unique index_col_list index_col db_opts_opt db_opt opt_into
 %type <node> drop_stmt opt_on_table table_name_list truncate_stmt opt_table_kw
 %type <node> alter_stmt alter_action_list alter_action opt_column
 %type <node> column_def_list opt_col_position opt_convert_collate part_name_or_all opt_exchange_validation create_view_stmt drop_view_stmt
 %type <node> opt_index_hint_list index_hint_list index_hint index_hint_for_opt index_list index_name
-%type <node> opt_partition partition_by opt_partitions_count opt_partition_defs partition_def_list partition_def
-%type <node> opt_subpartition opt_subpartitions_count
-%type <node> opt_auto_partition
+%type <node> opt_partition partition_by partition_opts partition_aux_list partition_aux_item opt_partition_defs partition_def_list partition_def
+%type <node> subpartition_by_clause opt_subpartition_tail
+%type <node> subpartition_def_list subpartition_def
 %type <node> ref_action opt_returning delete_table_list returning_list returning_col
 %type <node> opt_low_priority alter_index_option column_group_elements column_group_element
 %type <node> opt_index_tail with_value_list with_value
@@ -106,7 +110,7 @@ import (
 %type <node> opt_index_using opt_col_length cst_col_list cst_col pk_col_list pk_col fk_col_list fk_col
 %type <node> opt_alter_user_suffix opt_by_pwd opt_account_action
 %type <node> opt_insert_mods
-%type <node> opt_partition_values part_value_list part_value opt_partition_clause name_list opt_subpartition_defs subpartition_def_list opt_table_colgroup
+%type <node> opt_partition_values part_value_list part_value opt_partition_clause opt_subpartition_clause name_list drop_name_list opt_subpartition_defs subpartition_def_list opt_table_colgroup
 %type <node> show_stmt full_opt show_body show_scope_opt show_from_opt like_opt
 %type <node> set_stmt set_body set_item_list set_item set_lhs opt_scope names_arg
 %type <node> use_stmt explain_stmt opt_explain_type begin_stmt commit_stmt rollback_stmt describe_stmt opt_work opt_start_read
@@ -143,7 +147,7 @@ import (
 %type <node> opt_handler_alias handler_direction opt_handler_cols opt_handler_where opt_handler_limit
 %type <node> opt_procedure_analyse
 %type <node> opt_into_file opt_into_fields_opt opt_diag_condition into_var_list opt_show_where show_engine_mode
-%type <node> ident_list data_type type_args_opt unsigned_opt set_op opt_all
+%type <node> ident_list opt_ident_list data_type type_args_opt unsigned_opt set_op opt_all
 
 %start stmt
 
@@ -556,15 +560,16 @@ opt_outer:
 	}
 
 table_primary:
-	table_name opt_partition_clause alias_opt opt_index_hint_list
+	table_name opt_partition_clause opt_subpartition_clause alias_opt opt_index_hint_list
 	{
 		r := &ast.TableRef{RefKind: ast.RefTable, Name: asIdent($1)}
 		r.Partitions = asStringList($2)
-		if $3 != nil {
-			r.Alias = asStr($3)
+		r.SubParts = asStringList($3)
+		if $4 != nil {
+			r.Alias = asStr($4)
 			r.HasAlias = true
 		}
-		r.IndexHints = asIndexHints($4)
+		r.IndexHints = asIndexHints($5)
 		$$ = r
 	}
 	| '(' select_stmt ')' alias_opt
@@ -1167,7 +1172,7 @@ power:
 	}
 
 unary:
-	simple_expr
+	json_expr
 	| unary COLLATE NAME_OB
 	{
 		$$ = bin("COLLATE", asExpr($1), newIdent(asIdentName($3)))
@@ -1183,6 +1188,17 @@ unary:
 	| '~' unary
 	{
 		$$ = un("~", asExpr($2))
+	}
+
+json_expr:
+	simple_expr
+	| json_expr JSON_EXTRACT simple_expr
+	{
+		$$ = bin("->", asExpr($1), asExpr($3))
+	}
+	| json_expr JSON_EXTRACT_UNQUOTE simple_expr
+	{
+		$$ = bin("->>", asExpr($1), asExpr($3))
 	}
 
 simple_expr:
@@ -1468,6 +1484,13 @@ ident_list:
 		$$ = append(asIdentList($1), asIdent($3))
 	}
 
+opt_ident_list:
+	/*empty*/
+	{
+		$$ = []*ast.Identifier(nil)
+	}
+	| ident_list
+
 data_type:
 	NAME_OB type_args_opt unsigned_opt
 	{
@@ -1517,21 +1540,25 @@ unsigned_opt:
 /* ---------------- INSERT ---------------- */
 
 insert_stmt:
-	INSERT opt_insert_mods ignore_opt opt_into table_name col_list_opt insert_source on_dup_opt returning_opt
+	INSERT opt_insert_mods ignore_opt opt_into table_name opt_partition_clause col_list_opt insert_source on_dup_opt returning_opt
 	{
-		ins := &ast.InsertStmt{Mods: asStr($2), Ignore: asBool($3), Table: asIdent($5), Columns: asIdentList($6)}
-		src := $7.(insertSource)
+		ins := &ast.InsertStmt{Mods: asStr($2), Ignore: asBool($3), Table: asIdent($5)}
+		ins.Partitions = asStringList($6)
+		ins.Columns = asIdentList($7)
+		src := $8.(insertSource)
 		ins.Rows = src.rows
 		ins.Set = src.set
 		ins.Source = src.sel
-		ins.OnDuplicate = asAssignList($8)
-		ins.Returning = asIdentList($9)
+		ins.OnDuplicate = asAssignList($9)
+		ins.Returning = asIdentList($10)
 		$$ = ins
 	}
-	| REPLACE ignore_opt opt_into table_name col_list_opt insert_source
+	| REPLACE ignore_opt opt_into table_name opt_partition_clause col_list_opt insert_source
 	{
-		ins := &ast.InsertStmt{Replace: true, Ignore: asBool($2), Table: asIdent($4), Columns: asIdentList($5)}
-		src := $6.(insertSource)
+		ins := &ast.InsertStmt{Replace: true, Ignore: asBool($2), Table: asIdent($4)}
+		ins.Partitions = asStringList($5)
+		ins.Columns = asIdentList($6)
+		src := $7.(insertSource)
 		ins.Rows = src.rows
 		ins.Set = src.set
 		ins.Source = src.sel
@@ -2360,7 +2387,7 @@ opt_unique:
 	}
 
 create_table_tail:
-	'(' create_def_list ')' table_options_opt opt_partition opt_as_select opt_table_colgroup
+	'(' create_def_list ')' create_table_options opt_partition opt_as_select opt_table_colgroup
 	{
 		$$ = tableBody{defs: asDefs($2), opts: asTableOptions($4), part: asPartition($5), sel: asSelect($6), colGroup: asStr($7)}
 	}
@@ -2408,99 +2435,158 @@ opt_partition:
 	}
 
 partition_by:
-	RANGE '(' expr ')' opt_auto_partition opt_partitions_count opt_subpartition opt_partition_defs
+	RANGE '(' expr ')' partition_opts opt_partition_defs
 	{
-		ap := asAutoPart($5)
-		ss := asSubSpec($7)
-		$$ = &ast.PartitionSpec{Kind: ast.PartitionRange, Expr: asExpr($3), Count: asExpr($6), Auto: ap.auto, Size: ap.size,
-			SubKind: ss.kind, SubExpr: ss.expr, SubColumns: ss.cols, SubCount: ss.count, Partitions: asPartitionDefs($8)}
+		o := asPartitionOpts($5)
+		$$ = newPartitionSpec(ast.PartitionRange, asExpr($3), nil, o, asPartitionDefs($6))
 	}
-	| RANGE COLUMNS '(' ident_list ')' opt_auto_partition opt_subpartition opt_partition_defs
+	| RANGE COLUMNS '(' ident_list ')' partition_opts opt_partition_defs
 	{
-		ap := asAutoPart($6)
-		ss := asSubSpec($7)
-		$$ = &ast.PartitionSpec{Kind: ast.PartitionRangeColumns, Columns: asIdentList($4), Auto: ap.auto, Size: ap.size,
-			SubKind: ss.kind, SubExpr: ss.expr, SubColumns: ss.cols, SubCount: ss.count, Partitions: asPartitionDefs($8)}
+		o := asPartitionOpts($6)
+		$$ = newPartitionSpec(ast.PartitionRangeColumns, nil, asIdentList($4), o, asPartitionDefs($7))
 	}
-	| LIST '(' expr ')' opt_auto_partition opt_subpartition opt_partition_defs
+	| RANGE '(' ')' partition_opts
 	{
-		ap := asAutoPart($5)
-		ss := asSubSpec($6)
-		$$ = &ast.PartitionSpec{Kind: ast.PartitionList, Expr: asExpr($3), Auto: ap.auto, Size: ap.size,
-			SubKind: ss.kind, SubExpr: ss.expr, SubColumns: ss.cols, SubCount: ss.count, Partitions: asPartitionDefs($7)}
+		// RANGE () 不带分区定义，由 PARTITIONS n / SIZE 决定自动分裂，OB 4.x 支持。
+		$$ = newPartitionSpec(ast.PartitionRange, nil, nil, asPartitionOpts($4), nil)
 	}
-	| LIST COLUMNS '(' ident_list ')' opt_auto_partition opt_subpartition opt_partition_defs
+	| RANGE COLUMNS '(' ')' partition_opts
 	{
-		ap := asAutoPart($6)
-		ss := asSubSpec($7)
-		$$ = &ast.PartitionSpec{Kind: ast.PartitionListColumns, Columns: asIdentList($4), Auto: ap.auto, Size: ap.size,
-			SubKind: ss.kind, SubExpr: ss.expr, SubColumns: ss.cols, SubCount: ss.count, Partitions: asPartitionDefs($8)}
+		$$ = newPartitionSpec(ast.PartitionRangeColumns, nil, nil, asPartitionOpts($5), nil)
 	}
-	| HASH '(' expr ')' opt_auto_partition opt_partitions_count opt_subpartition opt_partition_defs
+	| LIST '(' expr ')' partition_opts opt_partition_defs
 	{
-		ap := asAutoPart($5)
-		ss := asSubSpec($7)
-		$$ = &ast.PartitionSpec{Kind: ast.PartitionHash, Expr: asExpr($3), Count: asExpr($6), Auto: ap.auto, Size: ap.size,
-			SubKind: ss.kind, SubExpr: ss.expr, SubColumns: ss.cols, SubCount: ss.count, Partitions: asPartitionDefs($8)}
+		o := asPartitionOpts($5)
+		$$ = newPartitionSpec(ast.PartitionList, asExpr($3), nil, o, asPartitionDefs($6))
 	}
-	| KEY '(' ident_list ')' opt_auto_partition opt_partitions_count opt_subpartition opt_partition_defs
+	| LIST COLUMNS '(' ident_list ')' partition_opts opt_partition_defs
 	{
-		ap := asAutoPart($5)
-		ss := asSubSpec($7)
-		$$ = &ast.PartitionSpec{Kind: ast.PartitionKey, Columns: asIdentList($3), Count: asExpr($6), Auto: ap.auto, Size: ap.size,
-			SubKind: ss.kind, SubExpr: ss.expr, SubColumns: ss.cols, SubCount: ss.count, Partitions: asPartitionDefs($8)}
+		o := asPartitionOpts($6)
+		$$ = newPartitionSpec(ast.PartitionListColumns, nil, asIdentList($4), o, asPartitionDefs($7))
+	}
+	| HASH '(' expr ')' partition_opts opt_partition_defs
+	{
+		o := asPartitionOpts($5)
+		$$ = newPartitionSpec(ast.PartitionHash, asExpr($3), nil, o, asPartitionDefs($6))
+	}
+	| KEY '(' opt_ident_list ')' partition_opts opt_partition_defs
+	{
+		o := asPartitionOpts($5)
+		$$ = newPartitionSpec(ast.PartitionKey, nil, asIdentList($3), o, asPartitionDefs($6))
+	}
+	| RANDOM partition_opts
+	{
+		// RANDOM 也接受 PARTITIONS n 与 SIZE ('16M')；SIZE 在随机分区里表示
+		// 每个分区的 tablet 大小，AST 统一放在 Size 上。
+		s := newPartitionSpec(ast.PartitionRandom, nil, nil, asPartitionOpts($2), nil)
+		s.Size, s.SplitSize = s.SplitSize, nil
+		$$ = s
 	}
 
-opt_auto_partition:
+// partition_opts 是 PARTITION BY 子句后的选项集合。OB 允许 PARTITIONS n
+// 出现在 SUBPARTITION BY 之前或之后，因此把 SUBPARTITION BY 子句放在中间：
+// 这样 SUBPARTITION 只可能开启模板定义，不会与后续选项混淆。
+partition_opts:
+	partition_aux_list
+	{
+		$$ = asPartitionOpts($1)
+	}
+	| partition_aux_list subpartition_by_clause partition_aux_list
+	{
+		o := mergePartitionOpts(asPartitionOpts($1), asPartitionOpts($3))
+		o.sub = asSubSpec($2)
+		$$ = o
+	}
+
+partition_aux_list:
 	/*empty*/
 	{
-		$$ = autoPart{}
+		$$ = partitionOpts{}
 	}
-	| PARTITION SIZE expr PARTITIONS AUTO
+	| partition_aux_list partition_aux_item
 	{
-		gateFeat(yylex, feature.FAutoPartition, "PARTITIONS AUTO requires OceanBase 4.3+")
-
-		$$ = autoPart{auto: true, size: asExpr($3)}
+		$$ = mergePartitionOpts(asPartitionOpts($1), asPartitionOpts($2))
 	}
 
-opt_partitions_count:
-	/*empty*/
+partition_aux_item:
+	PARTITION SIZE expr PARTITIONS AUTO
 	{
-		$$ = nil
+		gateFeat(yylex, feature.FAutoPartition, "PARTITIONS AUTO requires OceanBase 4.0+")
+
+		$$ = partitionOpts{auto: autoPart{auto: true, size: asExpr($3)}}
 	}
 	| PARTITIONS expr
 	{
-		$$ = $2
+		$$ = partitionOpts{count: asExpr($2)}
 	}
 	| PARTITIONS AUTO
 	{
-		gateFeat(yylex, feature.FAutoPartition, "PARTITIONS AUTO requires OceanBase 4.3+")
+		gateFeat(yylex, feature.FAutoPartition, "PARTITIONS AUTO requires OceanBase 4.0+")
 
-		$$ = newIdent("AUTO")
+		$$ = partitionOpts{count: newIdent("AUTO")}
+	}
+	| SIZE '(' expr ')'
+	{
+		$$ = partitionOpts{split: asExpr($3)}
 	}
 
-opt_subpartition:
+subpartition_by_clause:
+	SUBPARTITION BY HASH '(' expr ')' opt_subpartition_tail
+	{
+		s := asSubSpec($7)
+		s.kind, s.expr = ast.PartitionHash, asExpr($5)
+		$$ = s
+	}
+	| SUBPARTITION BY KEY '(' opt_ident_list ')' opt_subpartition_tail
+	{
+		s := asSubSpec($7)
+		s.kind, s.cols = ast.PartitionKey, asIdentList($5)
+		$$ = s
+	}
+	| SUBPARTITION BY RANGE '(' expr ')' opt_subpartition_tail
+	{
+		s := asSubSpec($7)
+		s.kind, s.expr = ast.PartitionRange, asExpr($5)
+		$$ = s
+	}
+	| SUBPARTITION BY RANGE COLUMNS '(' ident_list ')' opt_subpartition_tail
+	{
+		s := asSubSpec($8)
+		s.kind, s.cols = ast.PartitionRangeColumns, asIdentList($6)
+		$$ = s
+	}
+	| SUBPARTITION BY LIST '(' expr ')' opt_subpartition_tail
+	{
+		s := asSubSpec($7)
+		s.kind, s.expr = ast.PartitionList, asExpr($5)
+		$$ = s
+	}
+	| SUBPARTITION BY LIST COLUMNS '(' ident_list ')' opt_subpartition_tail
+	{
+		s := asSubSpec($8)
+		s.kind, s.cols = ast.PartitionListColumns, asIdentList($6)
+		$$ = s
+	}
+
+opt_subpartition_tail:
 	/*empty*/
 	{
 		$$ = subSpec{}
 	}
-	| SUBPARTITION BY HASH '(' expr ')' opt_subpartitions_count
-	{
-		$$ = subSpec{kind: ast.PartitionHash, expr: asExpr($5), count: asExpr($7)}
-	}
-	| SUBPARTITION BY KEY '(' ident_list ')' opt_subpartitions_count
-	{
-		$$ = subSpec{kind: ast.PartitionKey, cols: asIdentList($5), count: asExpr($7)}
-	}
-
-opt_subpartitions_count:
-	/*empty*/
-	{
-		$$ = nil
-	}
 	| SUBPARTITIONS expr
 	{
-		$$ = $2
+		$$ = subSpec{count: asExpr($2)}
+	}
+	// 模板可单独出现（SUBPARTITION BY HASH (id) SUBPARTITION TEMPLATE (...)），
+	// 也可与 SUBPARTITIONS n 同现。把 SUBPARTITIONS 直接写进每个产生式，
+	// 避免"空可选前缀 + SUBPARTITION"带来的移进/归约冲突。
+	| SUBPARTITION TEMPLATE '(' subpartition_def_list ')'
+	{
+		$$ = subSpec{template: true, subs: asPartitionDefs($4)}
+	}
+	| SUBPARTITIONS expr SUBPARTITION TEMPLATE '(' subpartition_def_list ')'
+	{
+		$$ = subSpec{count: asExpr($2), template: true, subs: asPartitionDefs($6)}
 	}
 
 opt_partition_defs:
@@ -2527,7 +2613,8 @@ partition_def:
 	PARTITION NAME_OB opt_partition_values table_options_opt opt_subpartition_defs
 	{
 		pv := asPartitionValues($3)
-		$$ = ast.PartitionDef{Name: asIdentName($2), ValueKind: pv.kind, Values: pv.values, MaxValue: pv.maxValue, Options: asTableOptions($4), Subs: asPartitionDefs($5)}
+		$$ = ast.PartitionDef{Name: asIdentName($2), ValueKind: pv.kind, Values: pv.values, MaxValue: pv.maxValue, Default: pv.def,
+			Options: asTableOptions($4), Subs: asPartitionDefs($5)}
 	}
 
 opt_subpartition_defs:
@@ -2541,13 +2628,21 @@ opt_subpartition_defs:
 	}
 
 subpartition_def_list:
-	SUBPARTITION NAME_OB table_options_opt
+	subpartition_def
 	{
-		$$ = []ast.PartitionDef{{Name: asIdentName($2), Options: asTableOptions($3)}}
+		$$ = []ast.PartitionDef{$1.(ast.PartitionDef)}
 	}
-	| subpartition_def_list ',' SUBPARTITION NAME_OB table_options_opt
+	| subpartition_def_list ',' subpartition_def
 	{
-		$$ = append(asPartitionDefs($1), ast.PartitionDef{Name: asIdentName($4), Options: asTableOptions($5)})
+		$$ = append(asPartitionDefs($1), $3.(ast.PartitionDef))
+	}
+
+subpartition_def:
+	SUBPARTITION NAME_OB opt_partition_values table_options_opt
+	{
+		pv := asPartitionValues($3)
+		$$ = ast.PartitionDef{Name: asIdentName($2), ValueKind: pv.kind, Values: pv.values, MaxValue: pv.maxValue, Default: pv.def,
+			Options: asTableOptions($4)}
 	}
 
 opt_partition_values:
@@ -2563,9 +2658,13 @@ opt_partition_values:
 	{
 		$$ = partitionValues{kind: "LESS THAN", maxValue: true}
 	}
-	| VALUES IN '(' expr_list ')'
+	| VALUES IN '(' part_value_list ')'
 	{
 		$$ = partitionValues{kind: "IN", values: asExprList($4)}
+	}
+	| VALUES IN '(' DEFAULT ')'
+	{
+		$$ = partitionValues{kind: "IN", def: true}
 	}
 
 part_value_list:
@@ -2584,6 +2683,10 @@ part_value:
 	{
 		$$ = newIdent("MAXVALUE")
 	}
+	| '(' part_value_list ',' part_value ')'
+	{
+		$$ = &ast.TupleExpr{Items: append(asExprList($2), asExpr($4))}
+	}
 
 opt_partition_clause:
 	/*empty*/
@@ -2591,6 +2694,16 @@ opt_partition_clause:
 		$$ = nil
 	}
 	| PARTITION '(' name_list ')'
+	{
+		$$ = $3
+	}
+
+opt_subpartition_clause:
+	/*empty*/
+	{
+		$$ = nil
+	}
+	| SUBPARTITION '(' name_list ')'
 	{
 		$$ = $3
 	}
@@ -2950,6 +3063,22 @@ table_options_opt:
 		$$ = appendOpts($1, $2.(ast.TableOption))
 	}
 
+// create_table_options 允许 OB 兼容的逗号分隔写法，只用于 CREATE TABLE 顶层，
+// 避免与分区定义列表的 ',' 产生移进/归约冲突。
+create_table_options:
+	/*empty*/
+	{
+		$$ = nil
+	}
+	| create_table_options table_option
+	{
+		$$ = appendOpts($1, $2.(ast.TableOption))
+	}
+	| create_table_options ',' table_option
+	{
+		$$ = appendOpts($1, $3.(ast.TableOption))
+	}
+
 table_option:
 	NAME_OB COMP_EQ table_option_value
 	{
@@ -3018,6 +3147,42 @@ table_option:
 	| TRANSFER COMP_EQ table_option_value
 	{
 		$$ = ast.TableOption{Name: "transfer", Value: asStr($3)}
+	}
+	| DATA DIRECTORY COMP_EQ table_option_value
+	{
+		$$ = ast.TableOption{Name: "data directory", Value: asStr($4)}
+	}
+	| DATA DIRECTORY table_option_value
+	{
+		$$ = ast.TableOption{Name: "data directory", Value: asStr($3)}
+	}
+	| INDEX DIRECTORY COMP_EQ table_option_value
+	{
+		$$ = ast.TableOption{Name: "index directory", Value: asStr($4)}
+	}
+	| INDEX DIRECTORY table_option_value
+	{
+		$$ = ast.TableOption{Name: "index directory", Value: asStr($3)}
+	}
+	| TTL COMP_EQ expr
+	{
+		$$ = ast.TableOption{Name: "ttl", Expr: asExpr($3)}
+	}
+	| READ ONLY
+	{
+		$$ = ast.TableOption{Name: "read only"}
+	}
+	| READ WRITE
+	{
+		$$ = ast.TableOption{Name: "read write"}
+	}
+	| PARALLEL COMP_EQ table_option_value
+	{
+		$$ = ast.TableOption{Name: "parallel", Value: asStr($3)}
+	}
+	| PARALLEL table_option_value
+	{
+		$$ = ast.TableOption{Name: "parallel", Value: asStr($2)}
 	}
 
 table_option_value:
@@ -3099,6 +3264,10 @@ index_col:
 	{
 		$$ = asIndexCol($1, $3, $2)
 	}
+	| '(' expr ')' opt_asc_desc
+	{
+		$$ = asIndexColExpr($2, $4)
+	}
 
 opt_col_length:
 	/*empty*/
@@ -3156,6 +3325,10 @@ cst_col:
 	NAME_OB opt_col_length opt_asc_desc
 	{
 		$$ = asIndexCol($1, $3, $2)
+	}
+	| '(' expr ')' opt_asc_desc
+	{
+		$$ = asIndexColExpr($2, $4)
 	}
 
 db_opts_opt:
@@ -3337,9 +3510,9 @@ opt_on_table:
 	}
 
 truncate_stmt:
-	TRUNCATE opt_table_kw table_name
+	TRUNCATE opt_table_kw table_name opt_partition_clause
 	{
-		$$ = &ast.TruncateStmt{Table: asIdent($3)}
+		$$ = &ast.TruncateStmt{Table: asIdent($3), Partitions: asStringList($4)}
 	}
 
 opt_table_kw:
@@ -4638,10 +4811,22 @@ alter_action:
 		na := $3.(nameOrAll)
 		$$ = ast.AlterAction{Kind: ast.AlterDropPartition, Names: na.names, All: na.all}
 	}
+	| DROP SUBPARTITION drop_name_list
+	{
+		$$ = ast.AlterAction{Kind: ast.AlterDropSubpartition, Names: asStringList($3)}
+	}
 	| TRUNCATE PARTITION part_name_or_all
 	{
 		na := $3.(nameOrAll)
 		$$ = ast.AlterAction{Kind: ast.AlterTruncatePartition, Names: na.names, All: na.all}
+	}
+	| TRUNCATE SUBPARTITION drop_name_list
+	{
+		$$ = ast.AlterAction{Kind: ast.AlterTruncateSubpartition, Names: asStringList($3)}
+	}
+	| MODIFY PARTITION NAME_OB ADD SUBPARTITION '(' subpartition_def_list ')'
+	{
+		$$ = ast.AlterAction{Kind: ast.AlterAddSubpartition, PartitionName: asIdentName($3), PartitionDefs: asPartitionDefs($7)}
 	}
 	| COALESCE PARTITION expr
 	{
@@ -4904,13 +5089,24 @@ opt_convert_collate:
 	}
 
 part_name_or_all:
-	name_list
+	drop_name_list
 	{
 		$$ = nameOrAll{names: asStringList($1)}
 	}
 	| ALL
 	{
 		$$ = nameOrAll{all: true}
+	}
+
+// drop_name_list 对应 OB 的 drop_partition_name_list：允许带括号的列表。
+drop_name_list:
+	name_list
+	{
+		$$ = $1
+	}
+	| '(' name_list ')'
+	{
+		$$ = $2
 	}
 
 opt_exchange_validation:

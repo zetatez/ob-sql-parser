@@ -18,7 +18,7 @@ type FeatureID string
 const (
 	FNone             FeatureID = "none"
 	FWithWindows      FeatureID = "with_windows"       // named/versioned windows (4.2+)
-	FAutoPartition    FeatureID = "auto_partition"     // automatic partition syntax (4.3+)
+	FAutoPartition    FeatureID = "auto_partition"     // automatic partition syntax (4.0+)
 	FExplainExtended  FeatureID = "explain_extended"   // EXPLAIN EXTENDED (added 4.1, removed 4.3)
 	FRowWindowFrame   FeatureID = "row_window_frame"   // ROWS/RANGE window frame (4.0+)
 	FWithCte          FeatureID = "with_cte"           // WITH ... AS common table expressions (4.0+)

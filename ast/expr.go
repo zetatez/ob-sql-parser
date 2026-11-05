@@ -181,3 +181,9 @@ type ParenExpr struct {
 	Base
 	Expr Expression
 }
+
+// TupleExpr is a row value such as (1, 'a'), used by partition bounds.
+type TupleExpr struct {
+	Base
+	Items []Expression
+}

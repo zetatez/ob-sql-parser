@@ -134,5 +134,6 @@ func (n *ParamMarker) expressionNode()      {}
 func (n *ParenExpr) expressionNode()        {}
 func (n *StarLiteral) expressionNode()      {}
 func (n *SubqueryExpr) expressionNode()     {}
+func (n *TupleExpr) expressionNode()        {}
 func (n *UnaryExpr) expressionNode()        {}
 func (n *Variable) expressionNode()         {}

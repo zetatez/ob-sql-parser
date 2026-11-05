@@ -300,22 +300,24 @@ type Span struct { Start, End Position }
   这样**版本相关逻辑不进入 LALR 表**，表保持稳定。
 - 已接入的门控（默认未指定版本时全部放行）：
   - 4.0+：`FWithCte`（`WITH … SELECT`）、`FRowWindowFrame`（`ROWS/RANGE` 窗口帧）
+    、`FAutoPartition`（`PARTITIONS AUTO`，4.0 即有）
   - 4.1 <= v < 4.3：`FExplainExtended`（`EXPLAIN EXTENDED`）
   - 4.2+：`FWithWindows`（命名 `WINDOW` 子句）
   - 4.3+（版本暂估，待官方核对）：`FMaterializedView`（物化视图/MLOG）、
     `FExternalCatalog`、`FExternalLocation`、`FRoutineLoad`、`FCCLRule`、
-    `FTenantSnapshot`、`FCloneTenant`、`FAutoPartition`（`PARTITIONS AUTO`）
+    `FTenantSnapshot`、`FCloneTenant`
   - 4.4+：`FSensitiveRule`、`FAlterLS`（`ALTER SYSTEM … LS`）
   - 5.0+：`FFlashbackStandbyLog`
   - 未实现对应语法：`FJsonTableFunc`、`FColumnStoreIndex`
   - 由此 `WithVersion(version.MustParse("4.2.5"))` 可拒绝上述 4.2.5 之后才有的语法，
     达到"4.2.5 精确语法面"的严格适配（特性版本的后续校准只需改 `Since`）。
-- 残留的 shift/reduce 冲突（约 23 处，0 处 reduce/reduce）集中在 `NOT`
+- 残留的 shift/reduce 冲突（约 30 处，0 处 reduce/reduce）集中在 `NOT`
   （`NOT LIKE/IN/BETWEEN`）、`ON/USING`（连接条件与别名）、`DECLARE`（游标声明二义）、
   `COLLATE`（后缀结合）等处，均为官方文法固有或需 2 个 lookahead 的形态；goyacc 默认
   "移进优先"即得到期望语义，已由大量 round-trip/健壮性用例覆盖。已通过词法上下文
   （ANALYZE 非保留化等）与文法去重（列属性冗余项、命名索引约束移出共享非终结符）
-  将冲突从 26 收敛到 23。
+  将冲突从 26 收敛到 23，之后为支持分区选项任意顺序与 `PARTITION` 选择子句
+  增加到 30（仍以默认移进优先取得期望语义）。
 
 ### 6.4 语句覆盖（现状：4.2.5 全量 + 5.x 增量）
 
@@ -326,9 +328,9 @@ flashback_standby 等）。以下为按能力类别的现状矩阵（支持=已�
 | 类别     | 覆盖                                                                                                                         | 状态    |
 | ---      | ---                                                                                                                          | ---     |
 | 查询     | `SELECT`：子查询、JOIN（INNER/LEFT/RIGHT/FULL [OUTER]/CROSS/STRAIGHT/NATURAL）、索引提示、GROUP BY（含 `WITH ROLLUP`）、HAVING、ORDER BY + NULLS、LIMIT、集合运算 UNION/EXCEPT/INTERSECT/MINUS、WITH CTE、窗口函数（含 `ROWS/RANGE` 帧）、FOR UPDATE/SHARE | 支持/部分 |
-| DML      | `INSERT`/`REPLACE`（多行 VALUES、SET、SELECT 源、ON DUPLICATE KEY UPDATE、RETURNING）、`UPDATE`、`DELETE`（WHERE/ORDER BY/LIMIT） | 支持/部分 |
+| DML      | `INSERT`/`REPLACE`（多行 VALUES、SET、SELECT 源、ON DUPLICATE KEY UPDATE、RETURNING）、`UPDATE`、`DELETE`（WHERE/ORDER BY/LIMIT）、三者均可带 `PARTITION (p…)` 分区选择 | 支持/部分 |
 | MERGE    | `MERGE INTO tgt USING src ON cond WHEN MATCHED THEN UPDATE SET …[DELETE WHERE …] / DELETE / WHEN NOT MATCHED THEN INSERT…VALUES…` | 支持      |
-| 建表     | `CREATE TABLE`（列定义/类型参数/UNSIGNED/默认值/注释/生成列 `AS (expr) [VIRTUAL\|STORED]`、表级约束、表选项）、分区 `PARTITION BY RANGE/LIST/HASH/KEY [COLUMNS]` + `PARTITION p VALUES LESS THAN\|IN` + `SUBPARTITION BY HASH/KEY`、`CREATE TABLE ... AS SELECT`、`CREATE TABLE LIKE`、`CREATE [UNIQUE] INDEX`、`CREATE DATABASE` | 支持/部分 |
+| 建表     | `CREATE TABLE`（列定义/类型参数/UNSIGNED/默认值/注释/生成列 `AS (expr) [VIRTUAL\|STORED]`、表级约束（含函数索引列 `KEY idx ((expr))`）、表选项）、分区 `PARTITION BY RANGE/LIST/HASH/KEY [COLUMNS]`/`RANDOM` + `PARTITION p VALUES LESS THAN\|IN` + `SUBPARTITION BY RANGE/LIST/HASH/KEY [COLUMNS]` + `SUBPARTITION TEMPLATE` + 多列分区值 `(v1, v2)`、`CREATE TABLE ... AS SELECT`、`CREATE TABLE LIKE`、`CREATE [UNIQUE] INDEX`、`CREATE DATABASE` | 支持/部分 |
 | 物化视图 | `CREATE MATERIALIZED VIEW … [REFRESH FAST\|COMPLETE\|FORCE] [ON DEMAND\|ON COMMIT] AS SELECT`、`DROP MATERIALIZED VIEW [IF EXISTS] …`                                     | 支持      |
 | 集群管理 | `CREATE/DROP/ALTER TENANT`、`CREATE/DROP RESOURCE UNIT\|POOL`、`CREATE/DROP TABLEGROUP`、`CREATE/DROP TABLESPACE`（支持 `NAME=value` 与 `NAME=(list)` 选项） | 支持/部分 |
 | 诊断     | `SIGNAL SQLSTATE … [SET …]`、`RESIGNAL …`、`GET [CURRENT\|STACKED] DIAGNOSTICS …`                                                                      | 支持      |
@@ -340,11 +342,11 @@ flashback_standby 等）。以下为按能力类别的现状矩阵（支持=已�
 | 会话/运维 | `KILL [CONNECTION\|QUERY] n`、`HELP expr`、`ANALYZE/OPTIMIZE/REPAIR TABLE …`、`RENAME TABLE a TO b[, …]`、`LOAD DATA [LOCAL] INFILE …`（FIELDS/LINES/IGNORE n LINES/列清单）、`FLUSH [LOCAL] TABLES\|PRIVILEGES\|STATUS …`、`PURGE TABLE\|INDEX\|RECYCLEBIN`、`FLASHBACK TABLE … TO BEFORE DROP\|TO SNAPSHOT …`、`SHOW GRANTS FOR …`、`SHOW CREATE USER …` | 支持/部分 |
 | XA       | `XA {START\|BEGIN} xid [JOIN\|RESUME]`、`XA END xid [SUSPEND [FOR MIGRATE]]`、`XA PREPARE\|COMMIT [ONE PHASE]\|ROLLBACK xid`、`XA RECOVER [CONVERT XID]`（`xid` 支持 1–3 段） | 支持      |
 | 预处理   | `PREPARE name FROM 'sql'|@var`、`EXECUTE name [USING @a, @b …]`、`DEALLOCATE PREPARE name`                                                     | 支持      |
-| 删除     | `DROP TABLE`、`DROP INDEX`、`DROP DATABASE`、`TRUNCATE`                                                                      | 支持      |
+| 删除     | `DROP TABLE`、`DROP INDEX`、`DROP DATABASE`、`TRUNCATE [TABLE] t [PARTITION (p…)]`                                            | 支持      |
 | 其他     | `SHOW`（TABLES/DATABASES/SCHEMAS/VARIABLES/STATUS/CREATE TABLE\|DATABASE\|VIEW\|PROCEDURE\|FUNCTION\|TRIGGER/COLUMNS/FIELDS/INDEX/TABLE STATUS/TRIGGERS/CHARACTER SET/PRIVILEGES/PLUGINS/PROFILES/OPEN TABLES/WARNINGS/ERRORS/GRANTS/PROCESSLIST/COLLATION/ENGINES）、`SET`、`USE`、`EXPLAIN`、`DESCRIBE` | 支持/部分 |
 | 事务/锁  | `BEGIN/START TRANSACTION/COMMIT/ROLLBACK`、`SET [GLOBAL\|SESSION] TRANSACTION …`、`SAVEPOINT`/`RELEASE SAVEPOINT`/`ROLLBACK TO SAVEPOINT`、`LOCK TABLES … READ\|WRITE`/`UNLOCK TABLES` | 支持 |
 | 索引提示 | `USE/FORCE/IGNORE INDEX [FOR JOIN\|ORDER BY\|GROUP BY] (…)`                                                                  | 支持      |
-| 表达式   | 全套算术/位/移位/比较/逻辑、`DIV`/`MOD`、`\|\|`/`&&`、`RLIKE`/`REGEXP`/`SOUNDS LIKE`、`COLLATE`、`IN`/`BETWEEN`/`LIKE … ESCAPE`/`IS [NOT] NULL\|TRUE\|FALSE`、`MEMBER OF`、`MATCH … AGAINST`、`CAST`、`CASE`、`INTERVAL`、`EXISTS`/标量子查询 | 支持      |
+| 表达式   | 全套算术/位/移位/比较/逻辑、`DIV`/`MOD`、`\|\|`/`&&`、`RLIKE`/`REGEXP`/`SOUNDS LIKE`、`COLLATE`、`IN`/`BETWEEN`/`LIKE … ESCAPE`/`IS [NOT] NULL\|TRUE\|FALSE`、JSON 提取 `->`/`->>`、`MEMBER OF`、`MATCH … AGAINST`、`CAST`、`CASE`、`INTERVAL`、`EXISTS`/标量子查询、行值 `(v1, v2)` | 支持      |
 | 分组     | `GROUP BY` 支持普通表达式与 `GROUPING SETS`/`CUBE`/`ROLLUP`，`WITH ROLLUP`                                                       | 支持      |
 | PL      | `CREATE [OR REPLACE] PROCEDURE\|FUNCTION`（参数/返回类型 + `BEGIN…END` 复合块：`DECLARE`/`SET`/`IF…ELSEIF…ELSE`/`WHILE`/`REPEAT…UNTIL`/`LOOP`/`RETURN`/游标/`SIGNAL`/**标签 `label: …` + `LEAVE`/`ITERATE`**/**`DECLARE … HANDLER`（CONTINUE/EXIT/UNDO，SQLSTATE/`NOT FOUND`/命名条件）**、可嵌套块、体内任意 SQL）、`DROP PROCEDURE\|FUNCTION`、`CALL` | 支持 |
 | JSON     | `Marshal`（含 kind）、`Unmarshal`（kind 注册表 + 反射解码）、`Dump`（多语句列表）、`String/Write` | 支持 |
