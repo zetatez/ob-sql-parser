@@ -510,6 +510,8 @@ var keywordTerminal = map[string]int{
 	"function": FUNCTION, "names": NAMES, "character": CHARACTER,
 	"transaction": TRANSACTION, "work": WORK, "read": READ, "write": WRITE,
 	"only": ONLY, "chain": CHAIN, "extended": EXTENDED, "pretty": PRETTY,
+	"basic": BASIC, "planregress": PLANREGRESS, "pretty_color": PRETTY_COLOR,
+	"extended_noaddr": EXTENDED_NOADDR, "statement_id": STATEMENT_ID,
 	"nocache": NOCACHE, "nominvalue": NOMINVALUE, "nomaxvalue": NOMAXVALUE,
 	"format": FORMAT, "cascade": CASCADE, "restrict": RESTRICT, "quick": QUICK,
 	"unsigned": UNSIGNED, "default": DEFAULT, "comment": COMMENT,

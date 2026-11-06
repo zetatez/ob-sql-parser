@@ -70,6 +70,10 @@ import (
 // inserting in the middle renumbers every later terminal (huge sql.go churn).
 %token TEMPLATE TTL PARALLEL DIRECTORY
 %token JSON_EXTRACT JSON_EXTRACT_UNQUOTE
+// EXPLAIN display flavours (OB 4.2.5 sql_parser_mysql_mode.y:104-105).
+%token BASIC PLANREGRESS PRETTY_COLOR EXTENDED_NOADDR
+// EXPLAIN ... INTO t SET STATEMENT_ID = '...' (plan-cache tagging).
+%token STATEMENT_ID
 
 %type <node> stmt stmt_inner inner_stmt
 %type <node> call_stmt do_stmt proc_params proc_param_list proc_param proc_body opt_proc_mode
@@ -113,7 +117,8 @@ import (
 %type <node> opt_partition_values part_value_list part_value opt_partition_clause opt_subpartition_clause name_list drop_name_list opt_subpartition_defs subpartition_def_list opt_table_colgroup
 %type <node> show_stmt full_opt show_body show_scope_opt show_from_opt like_opt
 %type <node> set_stmt set_body set_item_list set_item set_lhs opt_scope names_arg
-%type <node> use_stmt explain_stmt opt_explain_type begin_stmt commit_stmt rollback_stmt describe_stmt opt_work opt_start_read
+%type <node> use_stmt explain_stmt explain_opts explain_mode explainable_stmt begin_stmt commit_stmt rollback_stmt
+%type <node> describe_stmt opt_desc_column_option opt_work opt_start_read
 %type <node> opt_chain
 %type <node> transaction_characteristics transaction_characteristic isolation_level savepoint_kw
 %type <node> savepoint_stmt release_savepoint_stmt lock_tables_stmt unlock_tables_stmt
@@ -5862,40 +5867,119 @@ use_stmt:
 /* ---------------- EXPLAIN / TXN / DESCRIBE ---------------- */
 
 explain_stmt:
-	EXPLAIN opt_explain_type inner_stmt
+	EXPLAIN explain_opts explainable_stmt
 	{
-		$$ = &ast.ExplainStmt{ExplainType: asStr($2), Stmt: asStmt($3)}
+		o := asExplainOpts($2)
+		$$ = &ast.ExplainStmt{ExplainType: o.typ, DisplayType: o.display, Format: o.format,
+			Into: o.into, StatementID: o.stmtID, Stmt: asStmt($3)}
 	}
+	// OB 的 explain_or_desc 也接受表名，语义等同 DESCRIBE：EXPLAIN tbl [col|'pattern']。
+	| EXPLAIN table_name opt_desc_column_option
+	{
+		$$ = &ast.ShowStmt{Kind: "describe table", Target: asIdent($2), Like: asExpr($3)}
+	}
+	// EXPLAIN FOR CONNECTION <id> [stmt]: OB accepts this without an explainable
+	// statement in the official grammar; the trailing statement is tolerated.
 	| EXPLAIN FOR CONNECTION expr
 	{
 		$$ = &ast.ExplainStmt{ExplainType: "FOR CONNECTION " + exprText(asExpr($4))}
 	}
+	| EXPLAIN FOR CONNECTION expr explainable_stmt
+	{
+		$$ = &ast.ExplainStmt{ExplainType: "FOR CONNECTION " + exprText(asExpr($4)), Stmt: asStmt($5)}
+	}
 
-opt_explain_type:
+// explainable_stmt 是 EXPLAIN 后面允许的语句，对应 OB 4.2.5
+// sql_parser_mysql_mode.y:12795-12800（select/delete/insert/update）。
+explainable_stmt:
+	select_stmt
+	| insert_stmt
+	| update_stmt
+	| delete_stmt
+
+// explain_opts 是 EXPLAIN 与语句之间的选项，对应 OB 4.2.5
+// sql_parser_mysql_mode.y:12741-12787 的 explain_stmt：
+//   「模式 [PRETTY|PRETTY_COLOR]」、单独 PRETTY/PRETTY_COLOR、
+//   FORMAT=<fmt>、INTO <table>。
+// 末尾的 NAME_OB 兜住 ANALYZE 等写法（OB 用非保留字表达，属超集）。
+explain_opts:
 	/*empty*/
 	{
-		$$ = ""
+		$$ = explainOpts{}
+	}
+	| PRETTY
+	{
+		$$ = explainOpts{display: "PRETTY"}
+	}
+	| PRETTY_COLOR
+	{
+		$$ = explainOpts{display: "PRETTY_COLOR"}
+	}
+	| explain_mode
+	{
+		$$ = $1
+	}
+	| explain_mode PRETTY
+	{
+		o := asExplainOpts($1)
+		o.display = "PRETTY"
+		$$ = o
+	}
+	| explain_mode PRETTY_COLOR
+	{
+		o := asExplainOpts($1)
+		o.display = "PRETTY_COLOR"
+		$$ = o
+	}
+	| FORMAT COMP_EQ NAME_OB
+	{
+		$$ = explainOpts{format: strings.ToLower(asIdentName($3))}
+	}
+	| SET STATEMENT_ID COMP_EQ literal
+	{
+		$$ = explainOpts{stmtID: asLitValue($4)}
+	}
+	| INTO table_name
+	{
+		$$ = explainOpts{into: asIdent($2)}
+	}
+	| INTO table_name SET STATEMENT_ID COMP_EQ literal
+	{
+		$$ = explainOpts{into: asIdent($2), stmtID: asLitValue($6)}
+	}
+	// 兜底：ANALYZE 及未来新增的模式词。inner_stmt 不以普通标识符开头，
+	// 因此这一条不会与语句首 token 产生移进/归约冲突。
+	| NAME_OB
+	{
+		$$ = explainOpts{typ: strings.ToUpper(asIdentName($1))}
+	}
+
+explain_mode:
+	BASIC
+	{
+		$$ = explainOpts{typ: "BASIC"}
+	}
+	| OUTLINE
+	{
+		$$ = explainOpts{typ: "OUTLINE"}
 	}
 	| EXTENDED
 	{
 		gateFeat(yylex, feature.FExplainExtended, "EXPLAIN EXTENDED is supported from OceanBase 4.1 until 4.3")
-		$$ = "EXTENDED"
+		$$ = explainOpts{typ: "EXTENDED"}
 	}
-	| PRETTY
+	| EXTENDED_NOADDR
 	{
-		$$ = "PRETTY"
+		gateFeat(yylex, feature.FExplainExtended, "EXPLAIN EXTENDED_NOADDR is supported from OceanBase 4.1 until 4.3")
+		$$ = explainOpts{typ: "EXTENDED_NOADDR"}
 	}
-	| FORMAT COMP_EQ NAME_OB
+	| PLANREGRESS
 	{
-		$$ = "FORMAT=" + strings.ToLower(asIdentName($3))
+		$$ = explainOpts{typ: "PLANREGRESS"}
 	}
-	| NAME_OB
+	| PARTITIONS
 	{
-		$$ = strings.ToUpper(asIdentName($1))
-	}
-	| FOR CONNECTION expr
-	{
-		$$ = "FOR CONNECTION " + exprText(asExpr($3))
+		$$ = explainOpts{typ: "PARTITIONS"}
 	}
 
 begin_stmt:
@@ -6050,11 +6134,27 @@ unlock_tables_stmt:
 	}
 
 describe_stmt:
-	DESC table_name
+	DESC table_name opt_desc_column_option
 	{
-		$$ = &ast.ShowStmt{Kind: "describe table", Target: asIdent($2)}
+		$$ = &ast.ShowStmt{Kind: "describe table", Target: asIdent($2), Like: asExpr($3)}
 	}
-	| DESCRIBE table_name
+	| DESCRIBE table_name opt_desc_column_option
 	{
-		$$ = &ast.ShowStmt{Kind: "describe table", Target: asIdent($2)}
+		$$ = &ast.ShowStmt{Kind: "describe table", Target: asIdent($2), Like: asExpr($3)}
+	}
+
+// opt_desc_column_option 是 DESCRIBE 的列过滤：列名按 LIKE 模式匹配，
+// 字符串字面量则原样作为模式（OB 4.2.5 sql_parser_mysql_mode.y:13539）。
+opt_desc_column_option:
+	/*empty*/
+	{
+		$$ = nil
+	}
+	| STRING_VALUE
+	{
+		$$ = asExpr($1)
+	}
+	| NAME_OB
+	{
+		$$ = newIdent(asIdentName($1))
 	}

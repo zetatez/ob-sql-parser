@@ -840,8 +840,20 @@ func (f *formatter) stmt(s ast.Statement) {
 		if v.ExplainType != "" {
 			f.printf(" %s", v.ExplainType)
 		}
-		f.raw(" ")
+		if v.DisplayType != "" {
+			f.printf(" %s", v.DisplayType)
+		}
+		if v.Format != "" {
+			f.printf(" FORMAT=%s", v.Format)
+		}
+		if v.Into != nil {
+			f.printf(" INTO %s", f.ident(v.Into))
+		}
+		if v.StatementID != "" {
+			f.printf(" SET STATEMENT_ID=%s", f.stringLiteral(v.StatementID))
+		}
 		if v.Stmt != nil {
+			f.raw(" ")
 			f.stmt(v.Stmt)
 		}
 	case *ast.BeginStmt:

@@ -375,6 +375,22 @@ type partitionValues struct {
 	def      bool // VALUES IN (DEFAULT)
 }
 
+// explainOpts is the parsed option block between EXPLAIN and the statement.
+type explainOpts struct {
+	typ     string // "", "BASIC", "OUTLINE", "EXTENDED", "EXTENDED_NOADDR", "PLANREGRESS", "PARTITIONS", "ANALYZE"
+	display string // "", "PRETTY", "PRETTY_COLOR"
+	format  string // FORMAT=... (lowercased)
+	into    *ast.Identifier
+	stmtID  string
+}
+
+func asExplainOpts(v interface{}) explainOpts {
+	if o, ok := v.(explainOpts); ok {
+		return o
+	}
+	return explainOpts{}
+}
+
 // fkRef 是 FOREIGN KEY ... REFERENCES 的完整指。
 type fkRef struct {
 	table    *ast.Identifier

@@ -44,6 +44,10 @@ func (f *formatter) showStmt(v *ast.ShowStmt) {
 		if v.Target != nil {
 			f.raw(f.ident(v.Target))
 		}
+		if v.Like != nil {
+			f.raw(" ")
+			f.expr(v.Like)
+		}
 		return
 	}
 	f.raw("SHOW ")

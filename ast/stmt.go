@@ -537,8 +537,17 @@ type UseDbStmt struct {
 // ExplainStmt is EXPLAIN.
 type ExplainStmt struct {
 	Base
-	ExplainType string // "","EXTENDED","EXTENDED_NOADDR","PRETTY",...
-	DisplayType string // "",
+	// ExplainType is the plan flavour: "","BASIC","OUTLINE","EXTENDED",
+	// "EXTENDED_NOADDR","PLANREGRESS","PARTITIONS","ANALYZE", or
+	// "FOR CONNECTION <id>".
+	ExplainType string
+	// DisplayType is the output form: "","PRETTY","PRETTY_COLOR".
+	DisplayType string
+	// Format is the FORMAT=... value (e.g. "json"), lowercased.
+	Format string
+	// Into is the EXPLAIN INTO <table> target (plan cache), if any.
+	Into        *Identifier
+	StatementID string // SET STATEMENT_ID = '...'
 	Stmt        Statement
 }
 

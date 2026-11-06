@@ -366,8 +366,10 @@ func (n *SetStmt) Children() []Node {
 	return out
 }
 
-func (n *UseDbStmt) Children() []Node    { return nil }
-func (n *ExplainStmt) Children() []Node  { return childrenOf(n.Stmt) }
+func (n *UseDbStmt) Children() []Node { return nil }
+func (n *ExplainStmt) Children() []Node {
+	return childrenOf(n.Into, n.Stmt)
+}
 func (n *BeginStmt) Children() []Node    { return nil }
 func (n *CommitStmt) Children() []Node   { return nil }
 func (n *RollbackStmt) Children() []Node { return nil }
