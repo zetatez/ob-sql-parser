@@ -42,6 +42,9 @@ func gateFeat(yylex yyLexer, feat feature.FeatureID, msg string) {
 		return
 	}
 	if !l.features.Enabled(feat, l.version) {
+		// A gate rejection is a version verdict, not a syntax error: Parse must
+		// not retry with keywords demoted, or the gate could be bypassed.
+		l.gated = true
 		panic(bailout{&Error{
 			Line: l.last.Pos.Line,
 			Col:  l.last.Pos.Col,

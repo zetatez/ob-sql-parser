@@ -33,12 +33,14 @@ type obLexer struct {
 	inGrant       bool
 	atStart       bool
 	pendingUser   bool
-	pendingSub    bool // a SUBPARTITION keyword just came through; "template" is contextual
-	pendingCreate bool // a statement-initial CREATE just came through; next word may be TABLE
-	inCreateTable bool // inside CREATE TABLE, needed to recognize option-position keywords
-	depth         int  // paren depth inside CREATE TABLE
-	optsReady     bool // the CREATE TABLE column list has closed; table options may follow
-	justEnded     bool // a statement just ended at ';' ; snapshot next token start
+	pendingSub    bool         // a SUBPARTITION keyword just came through; "template" is contextual
+	pendingCreate bool         // a statement-initial CREATE just came through; next word may be TABLE
+	inCreateTable bool         // inside CREATE TABLE, needed to recognize option-position keywords
+	depth         int          // paren depth inside CREATE TABLE
+	optsReady     bool         // the CREATE TABLE column list has closed; table options may follow
+	demote        map[int]bool // token offsets to read as identifiers instead of keywords
+	gated         bool         // a version gate rejected the statement; never retry
+	justEnded     bool         // a statement just ended at ';' ; snapshot next token start
 	stmtStart     token.Position
 	results       []ast.Statement
 }
@@ -85,6 +87,87 @@ func (l *obLexer) Error(s string) {
 	if l.err == nil {
 		l.err = &Error{Line: l.last.Pos.Line, Col: l.last.Pos.Col, Msg: s}
 	}
+}
+
+// tryDemote marks one more non-reserved keyword as an identifier and returns
+// its offset, or -1 when nothing can be demoted. The parser reports a syntax
+// error at the lookahead it cannot shift, which sits at or just past the
+// offending word (`CREATE TABLE t (check INT)` fails at INT), so recovery walks
+// backwards from there and stops at the current statement boundary.
+//
+// This is what lets `status` stay a keyword in SHOW STATUS while also working
+// as a column name in WHERE status = 1: the strict parse runs first, so
+// demotion only happens once the strict grammar has already failed.
+func (l *obLexer) tryDemote() int {
+	// l.i is one past the lookahead that failed.
+	for j := l.i - 1; j >= 0; j-- {
+		t := l.toks[j]
+		if l.stmtStart.IsValid() && t.Pos.Offset < l.stmtStart.Offset {
+			break // previous statement
+		}
+		if t.Pos.Offset == l.stmtStart.Offset {
+			// The first token selects the statement kind (DESCRIBE, EXPLAIN,
+			// ANALYZE...). Demoting it never fixes the statement, it just turns a
+			// precise error into a bogus one at column 1.
+			break
+		}
+		if l.demote[t.Pos.Offset] || !l.canDemote(t) {
+			continue
+		}
+		if l.demoteToken(t) {
+			return t.Pos.Offset
+		}
+	}
+	return -1
+}
+
+// canDemote reports whether t is a non-reserved keyword that the grammar maps
+// to a terminal, i.e. a word that must also work as an identifier.
+func (l *obLexer) canDemote(t token.Token) bool {
+	if t.Type != token.IDENT {
+		return false
+	}
+	if lit := t.Literal; lit != "" && (lit[0] == '`' || lit[0] == '"') {
+		return false // quoted identifiers never reach the keyword table
+	}
+	if _, mapped := keywordTerminal[strings.ToLower(t.Value)]; !mapped {
+		return false // already NAME_OB
+	}
+	// Words missing from token/keywords.go are treated as non-reserved: the
+	// table is a growing subset, and only reserved words must stay keywords.
+	return !token.IsReservedWord(t.Value)
+}
+
+func (l *obLexer) demoteToken(t token.Token) bool {
+	if l.demote == nil {
+		l.demote = make(map[int]bool, 4)
+	}
+	if l.demote[t.Pos.Offset] {
+		return false
+	}
+	l.demote[t.Pos.Offset] = true
+	return true
+}
+
+// reset rewinds the lexer for another attempt, keeping the demotion set so
+// each retry builds on the previous one.
+func (l *obLexer) reset() {
+	l.i = 0
+	l.err = nil
+	l.result = nil
+	l.results = nil
+	l.param = 0
+	l.inGrant = false
+	l.atStart = true
+	l.pendingUser = false
+	l.pendingSub = false
+	l.pendingCreate = false
+	l.inCreateTable = false
+	l.depth = 0
+	l.optsReady = false
+	l.gated = false
+	l.justEnded = true
+	l.stmtStart = token.Position{}
 }
 
 // Lex implements yyLexer, returning the next terminal code (0 == EOF).
@@ -222,6 +305,13 @@ func (l *obLexer) Lex(lval *yySymType) int {
 		} else {
 			l.pendingCreate = false
 		}
+	}
+	// A non-reserved keyword the grammar rejected in this position is used as an
+	// identifier. Parse marks such tokens after a syntax error, so `status` stays
+	// a keyword in SHOW STATUS yet works as a column in WHERE status = 1.
+	if term != NAME_OB && l.demote[t.Pos.Offset] {
+		lval.node = &ast.Identifier{Parts: []string{t.Value}}
+		term = NAME_OB
 	}
 	return term
 }
