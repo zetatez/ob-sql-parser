@@ -71,7 +71,8 @@
 支持 全套：算术/位/移位/比较/逻辑（含 `DIV/MOD`、`\|\|/&&`、`RLIKE/REGEXP/SOUNDS LIKE`）、
 `COLLATE`、`IN/BETWEEN/LIKE ... ESCAPE/IS [NOT] NULL|TRUE|FALSE`、`CAST`/`CONVERT`、
 `CASE`、`INTERVAL`、`EXISTS`/标量子查询、`VALUES()`、`MATCH ... AGAINST`、
-JSON 提取 `doc->path` / `doc->>path`、
+JSON 提取 `doc->path` / `doc->>path`、`json_value` / `json_query` 的
+`RETURNING <type> [CHARSET cs]` 与 `<NULL|ERROR|DEFAULT expr> ON EMPTY` / `ON ERROR` 尾子句（超集：文法不按函数名限制）、
 `MEMBER OF`(超集)、字面量（含 `_charset` 引入符、hex/bit/字符串转义）、`@var`/`@@var`、`?` 占位。
 
 ```sql

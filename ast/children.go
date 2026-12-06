@@ -19,7 +19,19 @@ func (n *FuncCall) Children() []Node {
 	if n.Over != nil {
 		out = append(out, windowSpecChildren(n.Over)...)
 	}
+	if n.Json != nil {
+		out = append(out, enode(n.Json.ReturningArgs)...)
+		out = append(out, jsonBehaviorChildren(n.Json.OnEmpty)...)
+		out = append(out, jsonBehaviorChildren(n.Json.OnError)...)
+	}
 	return out
+}
+
+func jsonBehaviorChildren(b *JsonBehavior) []Node {
+	if b == nil {
+		return nil
+	}
+	return childrenOf(b.Value)
 }
 
 func (n *CastExpr) Children() []Node { return childrenOf(n.Expr) }

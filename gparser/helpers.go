@@ -82,6 +82,43 @@ type callArgs struct {
 	args     []ast.Expression
 }
 
+// jsonFuncOpts accumulates the trailing clauses of JSON_VALUE/JSON_QUERY.
+type jsonFuncOpts struct {
+	hasReturning bool
+	returning    dtype
+	charset      string
+	onEmpty      *ast.JsonBehavior
+	onError      *ast.JsonBehavior
+}
+
+// jsonBehaviors carries the ON EMPTY / ON ERROR clauses that follow RETURNING.
+type jsonBehaviors struct {
+	onEmpty *ast.JsonBehavior
+	onError *ast.JsonBehavior
+}
+
+// asJsonBehavior converts a parsed ON EMPTY / ON ERROR clause to its AST form.
+func asJsonBehavior(v interface{}) *ast.JsonBehavior {
+	b, _ := v.(*ast.JsonBehavior)
+	return b
+}
+
+// asJsonFuncOpts converts a parsed clause set into its AST form, returning nil
+// when the call carries no JSON trailing clause.
+func asJsonFuncOpts(v interface{}) *ast.JsonFuncOpts {
+	o, ok := v.(jsonFuncOpts)
+	if !ok {
+		return nil
+	}
+	out := &ast.JsonFuncOpts{Charset: o.charset, OnEmpty: o.onEmpty, OnError: o.onError}
+	if o.hasReturning {
+		out.Returning = o.returning.name
+		out.ReturningArgs = o.returning.args
+		out.ReturningUnsigned = o.returning.unsigned
+	}
+	return out
+}
+
 // insertSource is the source of an INSERT/REPLACE.
 type insertSource struct {
 	rows [][]ast.Expression

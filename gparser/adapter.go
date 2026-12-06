@@ -578,4 +578,5 @@ var keywordTerminal = map[string]int{
 	"continue": CONTINUE, "exit": EXIT, "undo": UNDO, "leave": LEAVE,
 	"iterate": ITERATE, "found": FOUND, "without": WITHOUT, "locked": LOCKED,
 	"validation": VALIDATION, "nowait": NOWAIT, "skip": SKIP,
+	"empty": EMPTY, "error": ERROR,
 }

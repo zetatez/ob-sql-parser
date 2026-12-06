@@ -186,10 +186,64 @@ func (f *formatter) funcString(v *ast.FuncCall) string {
 			sb.WriteString(f.exprString(a))
 		}
 	}
+	sb.WriteString(f.jsonFuncOptsString(v.Json))
 	sb.WriteString(")")
 	if v.Over != nil {
 		sb.WriteString(f.windowSpecString(v.Over))
 	}
+	return sb.String()
+}
+
+// jsonFuncOptsString renders the trailing clauses of json_value / json_query:
+// [[RETURNING type [CHARSET cs]] [<behavior> ON EMPTY] [<behavior> ON ERROR]].
+func (f *formatter) jsonFuncOptsString(o *ast.JsonFuncOpts) string {
+	if o == nil {
+		return ""
+	}
+	var sb strings.Builder
+	if o.Returning != "" {
+		sb.WriteString(" RETURNING ")
+		sb.WriteString(o.Returning)
+		if len(o.ReturningArgs) > 0 {
+			sb.WriteString("(")
+			for i, a := range o.ReturningArgs {
+				if i > 0 {
+					sb.WriteString(", ")
+				}
+				sb.WriteString(f.exprString(a))
+			}
+			sb.WriteString(")")
+		}
+		if o.ReturningUnsigned {
+			sb.WriteString(" UNSIGNED")
+		}
+		if o.Charset != "" {
+			sb.WriteString(" CHARSET ")
+			sb.WriteString(o.Charset)
+		}
+	}
+	sb.WriteString(f.jsonBehaviorString("EMPTY", o.OnEmpty))
+	sb.WriteString(f.jsonBehaviorString("ERROR", o.OnError))
+	return sb.String()
+}
+
+// jsonBehaviorString renders one "<behavior> ON <kind>" clause, or "" when the
+// clause is absent.
+func (f *formatter) jsonBehaviorString(kind string, b *ast.JsonBehavior) string {
+	if b == nil {
+		return ""
+	}
+	var sb strings.Builder
+	sb.WriteString(" ")
+	switch b.Type {
+	case "DEFAULT":
+		sb.WriteString("DEFAULT ")
+		sb.WriteString(f.exprString(b.Value))
+	default:
+		sb.WriteString(b.Type)
+	}
+	sb.WriteString(" ON ")
+	sb.WriteString(kind)
 	return sb.String()
 }
 func (f *formatter) windowSpecString(w *ast.WindowSpec) string {

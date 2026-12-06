@@ -73,6 +73,27 @@ type FuncCall struct {
 	Star         bool        // count(*) style
 	Over         *WindowSpec // window function if non-nil
 	DistinctFlag bool
+	// Json carries the trailing clauses of JSON_VALUE / JSON_QUERY (nil for
+	// every other function).
+	Json *JsonFuncOpts
+}
+
+// JsonFuncOpts is the tail of JSON_VALUE / JSON_QUERY:
+//
+//	[RETURNING type [CHARSET cs]] [<behavior> ON EMPTY] [<behavior> ON ERROR]
+type JsonFuncOpts struct {
+	Returning         string       // empty when RETURNING is absent
+	ReturningArgs     []Expression // type arguments, e.g. CHAR(512)
+	ReturningUnsigned bool
+	Charset           string // CHARSET / CHARACTER SET name
+	OnEmpty           *JsonBehavior
+	OnError           *JsonBehavior
+}
+
+// JsonBehavior is one ON EMPTY / ON ERROR clause of JSON_VALUE / JSON_QUERY.
+type JsonBehavior struct {
+	Type  string     // "NULL", "ERROR", or "DEFAULT"
+	Value Expression // DEFAULT <expr>
 }
 
 // CastExpr is CAST(x AS T) or CONVERT(x, T).

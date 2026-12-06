@@ -74,6 +74,8 @@ import (
 %token BASIC PLANREGRESS PRETTY_COLOR EXTENDED_NOADDR
 // EXPLAIN ... INTO t SET STATEMENT_ID = '...' (plan-cache tagging).
 %token STATEMENT_ID
+// JSON_VALUE / JSON_QUERY trailing clauses (OB 4.2.5 sql_parser_mysql_mode.y).
+%token EMPTY ERROR
 
 %type <node> stmt stmt_inner inner_stmt
 %type <node> call_stmt do_stmt proc_params proc_param_list proc_param proc_body opt_proc_mode
@@ -93,6 +95,7 @@ import (
 %type <node> expr_list in_expr comp_op
 %type <node> column_ref func_call call_args over_opt window_spec window_part_opt window_order_opt window_frame_opt frame_extent frame_bound
 %type <node> date_unit interval_expr cast_expr case_expr case_operand when_list else_opt literal
+%type <node> json_func_opts json_charset_opt json_after_returning json_after_returning_opt json_on_error_opt json_on_empty json_on_error json_behavior
 %type <node> row row_list
 %type <node> insert_stmt ignore_opt col_list_opt insert_source on_dup_opt assignment_list assignment returning_opt
 %type <node> update_stmt delete_stmt delete_mods using_opt table_ref_list
@@ -1291,6 +1294,14 @@ func_call:
 		}
 		$$ = fc
 	}
+	| NAME_OB '(' expr_list json_func_opts ')' over_opt
+	{
+		fc := &ast.FuncCall{Name: strings.ToLower(asIdentName($1)), Args: asExprList($3), Json: asJsonFuncOpts($4)}
+		if $6 != nil {
+			fc.Over = $6.(*ast.WindowSpec)
+		}
+		$$ = fc
+	}
 	| VALUES '(' expr_list ')' over_opt
 	{
 		fc := &ast.FuncCall{Name: "values", Args: asExprList($3)}
@@ -1298,6 +1309,99 @@ func_call:
 			fc.Over = $5.(*ast.WindowSpec)
 		}
 		$$ = fc
+	}
+
+// Trailing clauses of json_value / json_query (OB 4.2.5 sql_parser_mysql_mode.y):
+//   RETURNING <type> [CHARSET cs] [<behavior> ON EMPTY] [<behavior> ON ERROR]
+//   [<behavior> ON EMPTY] [<behavior> ON ERROR]
+// A plain two-argument call has neither, so it still goes through call_args;
+// otherwise the two func_call productions would be ambiguous.
+json_func_opts:
+	RETURNING data_type json_charset_opt json_after_returning_opt
+	{
+		b := $4.(jsonBehaviors)
+		$$ = jsonFuncOpts{
+			hasReturning: true,
+			returning:    asDType($2),
+			charset:      asStr($3),
+			onEmpty:      b.onEmpty,
+			onError:      b.onError,
+		}
+	}
+	| json_after_returning
+	{
+		b := $1.(jsonBehaviors)
+		$$ = jsonFuncOpts{onEmpty: b.onEmpty, onError: b.onError}
+	}
+
+json_after_returning_opt:
+	/*empty*/
+	{
+		$$ = jsonBehaviors{}
+	}
+	| json_after_returning
+	{
+		$$ = $1
+	}
+
+json_after_returning:
+	json_on_empty json_on_error_opt
+	{
+		$$ = jsonBehaviors{onEmpty: asJsonBehavior($1), onError: asJsonBehavior($2)}
+	}
+	| json_on_error
+	{
+		$$ = jsonBehaviors{onError: asJsonBehavior($1)}
+	}
+
+json_on_error_opt:
+	/*empty*/
+	{
+		$$ = nil
+	}
+	| json_on_error
+	{
+		$$ = $1
+	}
+
+json_on_empty:
+	json_behavior ON EMPTY
+	{
+		$$ = $1
+	}
+
+json_on_error:
+	json_behavior ON ERROR
+	{
+		$$ = $1
+	}
+
+json_behavior:
+	NULLX
+	{
+		$$ = &ast.JsonBehavior{Type: "NULL"}
+	}
+	| ERROR
+	{
+		$$ = &ast.JsonBehavior{Type: "ERROR"}
+	}
+	| DEFAULT expr
+	{
+		$$ = &ast.JsonBehavior{Type: "DEFAULT", Value: asExpr($2)}
+	}
+
+json_charset_opt:
+	/*empty*/
+	{
+		$$ = ""
+	}
+	| CHARSET NAME_OB
+	{
+		$$ = asIdentName($2)
+	}
+	| CHARACTER SET NAME_OB
+	{
+		$$ = asIdentName($3)
 	}
 
 call_args:

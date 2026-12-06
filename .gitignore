@@ -34,3 +34,4 @@ go.work.sum
 
 # goyacc verbose conflict report (build artifact)
 y.output
+ast
