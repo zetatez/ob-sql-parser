@@ -854,6 +854,9 @@ func TestFeatureGating(t *testing.T) {
 		{"MERGE INTO t USING u ON t.id = u.id WHEN MATCHED THEN DELETE", "4.4.0", true},
 		{"CREATE TABLE t (id INT) PARTITION BY RANGE (id) PARTITIONS AUTO", "4.0.0", true},
 		// WITH COLUMN GROUP（列存二级索引）：since 4.3
+		// AS OF SNAPSHOT（OB 闪回查询）：since 4.0
+		{"SELECT * FROM t AS OF SNAPSHOT 1", "4.0.0", true},
+		{"SELECT * FROM t AS OF SNAPSHOT 1", "3.9.0", false},
 		{"CREATE TABLE t (a INT) WITH COLUMN GROUP (all columns)", "4.2.5", false},
 		{"CREATE TABLE t (a INT) WITH COLUMN GROUP (all columns)", "4.3.0", true},
 		{"CREATE INDEX i ON t (a) WITH COLUMN GROUP (all columns)", "4.2.5", false},
@@ -1588,5 +1591,47 @@ func TestBatch5BareUser(t *testing.T) {
 	// @var 不得被裸账号规则吞掉
 	for _, src := range []string{"SELECT @x", "SET @x=1", "SET @x := 1"} {
 		parseAll(t, formatter.Format(parseAll(t, src)[0]))
+	}
+}
+
+// TestAsOfSnapshot 覆盖 OB 闪回查询后缀 AS OF SNAPSHOT <expr>。
+func TestAsOfSnapshot(t *testing.T) {
+	cases := []struct {
+		src  string
+		want string
+	}{
+		// 整数（秒偏移）、时间戳字符串、NULL（当前最新）
+		{"SELECT * FROM t1 AS OF SNAPSHOT 1234567890", "AS OF SNAPSHOT 1234567890"},
+		{"SELECT * FROM t1 AS OF SNAPSHOT '2022-01-01 00:00:00'", "AS OF SNAPSHOT '2022-01-01 00:00:00'"},
+		{"SELECT * FROM t1 AS OF SNAPSHOT NULL", "AS OF SNAPSHOT NULL"},
+		// 带别名
+		{"SELECT * FROM t1 a AS OF SNAPSHOT 1", "AS a AS OF SNAPSHOT 1"},
+		{"SELECT * FROM t1 AS a AS OF SNAPSHOT 1", "AS a AS OF SNAPSHOT 1"},
+		// 与 JOIN / 逗号连接共存
+		{"SELECT * FROM t1 AS OF SNAPSHOT 1 JOIN t2 ON t1.id = t2.id", "AS OF SNAPSHOT 1 JOIN t2"},
+		{"SELECT * FROM t1 AS OF SNAPSHOT 1, t2", "AS OF SNAPSHOT 1, t2"},
+		// 派生表与括号 join
+		{"SELECT * FROM (SELECT 1) x AS OF SNAPSHOT 1", "(SELECT 1) AS x AS OF SNAPSHOT 1"},
+		{"SELECT * FROM (t1 JOIN t2 ON t1.id = t2.id) AS OF SNAPSHOT 1", "(t1 JOIN t2 ON t1.id = t2.id) AS OF SNAPSHOT 1"},
+	}
+	for _, tc := range cases {
+		st := parseAll(t, tc.src)
+		out := formatter.Format(st[0])
+		if !strings.Contains(out, tc.want) {
+			t.Fatalf("%s: want %q in %q", tc.src, tc.want, out)
+		}
+		parseAll(t, out) // 格式化输出必须可再解析
+	}
+	// AST：区分「未设置」与「设为 NULL 字面量」
+	tr := parseAll(t, "SELECT * FROM t1 AS OF SNAPSHOT NULL")[0].(*ast.SelectStmt).Bodies[0].From[0]
+	if !tr.HasAsOfSnapshot || tr.AsOfSnapshot == nil {
+		t.Fatalf("AS OF NULL lost: %+v", tr)
+	}
+	if lit, ok := tr.AsOfSnapshot.(*ast.Literal); !ok || lit.LitType != ast.LitNull {
+		t.Fatalf("AS OF NULL is not a NULL literal: %#v", tr.AsOfSnapshot)
+	}
+	tr = parseAll(t, "SELECT * FROM t1")[0].(*ast.SelectStmt).Bodies[0].From[0]
+	if tr.HasAsOfSnapshot || tr.AsOfSnapshot != nil {
+		t.Fatalf("unexpected AS OF on plain table: %+v", tr)
 	}
 }

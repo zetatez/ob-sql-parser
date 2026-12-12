@@ -217,18 +217,20 @@ func (n *CreateSequenceStmt) Children() []Node {
 }
 
 func (n *TableRef) Children() []Node {
+	// AS OF SNAPSHOT 的取值是普通表达式，任何引用形态都可能带它。
+	asOf := childrenOf(n.AsOfSnapshot)
 	switch n.RefKind {
 	case RefSubquery:
-		return childrenOf(n.Subquery)
+		return append(childrenOf(n.Subquery), asOf...)
 	case RefJoin:
-		return childrenOf(n.Left, n.Right, n.On)
+		return append(childrenOf(n.Left, n.Right, n.On), asOf...)
 	case RefJsonTable:
 		if n.JsonTable == nil {
-			return nil
+			return asOf
 		}
-		return childrenOf(n.JsonTable.Expr)
+		return append(childrenOf(n.JsonTable.Expr), asOf...)
 	default:
-		return nil
+		return asOf
 	}
 }
 

@@ -1209,3 +1209,18 @@ type triggerOrder struct {
 	kind string
 	ref  *ast.Identifier
 }
+
+// tableAliasAsOf 是表引用的「别名 + AS OF SNAPSHOT」组合结果。
+// hasAsOf 区分未写该子句与写成 NULL 字面量。
+type tableAliasAsOf struct {
+	alias    string
+	hasAlias bool
+	asOf     ast.Expression
+	hasAsOf  bool
+}
+
+// asTableAliasAsOf 转换「别名 + AS OF SNAPSHOT」组合结果。
+func asTableAliasAsOf(v interface{}) tableAliasAsOf {
+	t, _ := v.(tableAliasAsOf)
+	return t
+}

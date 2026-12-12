@@ -41,6 +41,7 @@ const (
 	FMerge               FeatureID = "merge"                 // MERGE INTO (4.4+)
 	FGroupingSets        FeatureID = "grouping_sets"         // GROUPING SETS/CUBE/ROLLUP (4.4+)
 	FExchangeValidation  FeatureID = "exchange_validation"   // EXCHANGE PARTITION WITH[OUT] VALIDATION (4.4+)
+	FAsOfSnapshot        FeatureID = "as_of_snapshot"        // SELECT ... FROM t AS OF SNAPSHOT <expr>（OB 闪回查询）
 
 	// 4.2.x minor-series refinements (calibrated: 4.2.2 has transfer_partition,
 	// 4.2.4 has role/service, 4.2.5 has XA RECOVER; 4.2.0/4.2.1 have none).
@@ -153,6 +154,8 @@ func DefaultRegistry() *Registry {
 	_ = f.Register(Rule{Feature: FMerge, Since: version.MustParse("4.4.0"), Desc: "MERGE INTO"})
 	_ = f.Register(Rule{Feature: FGroupingSets, Since: version.MustParse("4.4.0"), Desc: "GROUPING SETS/CUBE/ROLLUP (4.4.2_CE)"})
 	_ = f.Register(Rule{Feature: FExchangeValidation, Since: version.MustParse("4.4.0"), Desc: "EXCHANGE PARTITION WITH[OUT] VALIDATION (4.4.2_CE)"})
+	// OB 闪回查询：v4.0.0_CE 文法已含 as_of_snapshot，作为支持区间基线。
+	_ = f.Register(Rule{Feature: FAsOfSnapshot, Since: version.MustParse("4.0.0"), Desc: "AS OF SNAPSHOT flashback query"})
 	// 4.2.x minor-series (earliest observed tag in parentheses)
 	_ = f.Register(Rule{Feature: FTransferPartition, Since: version.MustParse("4.2.2"), Desc: "TRANSFER PARTITION (4.2.2_CE)"})
 	_ = f.Register(Rule{Feature: FRoleManagement, Since: version.MustParse("4.2.4"), Desc: "CREATE/DROP/SET ROLE (4.2.4_CE)"})

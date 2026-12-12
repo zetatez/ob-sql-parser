@@ -115,6 +115,7 @@ import (
 %type <node> expr or_expr xor_expr and_expr not_expr bool_pri predicate bit_expr
 %type <node> quantifier quant_select opt_union_quant window_exclude_opt
 %type <node> opt_check_enforced json_table_spec json_table_col_list json_table_col json_table_on_list json_table_on_opt
+%type <node> table_alias_asof
 %type <node> load_charset_opt xml_rows_opt load_set_opt load_field_item_list load_field_item load_line_item_list load_line_item
 %type <node> set_keyword_value opt_names_collate
 %type <node> opt_into_vars
@@ -665,14 +666,19 @@ opt_outer:
 	}
 
 table_primary:
-	table_name opt_partition_clause opt_subpartition_clause alias_opt opt_index_hint_list
+	table_name opt_partition_clause opt_subpartition_clause table_alias_asof opt_index_hint_list
 	{
 		r := &ast.TableRef{RefKind: ast.RefTable, Name: asIdent($1)}
 		r.Partitions = asStringList($2)
 		r.SubParts = asStringList($3)
-		if $4 != nil {
-			r.Alias = asStr($4)
+		ta := asTableAliasAsOf($4)
+		if ta.hasAlias {
+			r.Alias = ta.alias
 			r.HasAlias = true
+		}
+		if ta.hasAsOf {
+			r.AsOfSnapshot = ta.asOf
+			r.HasAsOfSnapshot = true
 		}
 		r.IndexHints = asIndexHints($5)
 		$$ = r
@@ -690,33 +696,49 @@ table_primary:
 		r.IndexHints = asIndexHints($6)
 		$$ = r
 	}
-	| '(' select_stmt ')' alias_opt
+	| '(' select_stmt ')' table_alias_asof
 	{
 		r := &ast.TableRef{RefKind: ast.RefSubquery, Subquery: asSelect($2)}
-		if $4 != nil {
-			r.Alias = asStr($4)
+		ta := asTableAliasAsOf($4)
+		if ta.hasAlias {
+			r.Alias = ta.alias
 			r.HasAlias = true
+		}
+		if ta.hasAsOf {
+			r.AsOfSnapshot = ta.asOf
+			r.HasAsOfSnapshot = true
 		}
 		$$ = r
 	}
-	| LATERAL '(' select_stmt ')' alias_opt
+	| LATERAL '(' select_stmt ')' table_alias_asof
 	{
 		r := &ast.TableRef{RefKind: ast.RefSubquery, Lateral: true, Subquery: asSelect($3)}
-		if $5 != nil {
-			r.Alias = asStr($5)
+		ta := asTableAliasAsOf($5)
+		if ta.hasAlias {
+			r.Alias = ta.alias
 			r.HasAlias = true
+		}
+		if ta.hasAsOf {
+			r.AsOfSnapshot = ta.asOf
+			r.HasAsOfSnapshot = true
 		}
 		$$ = r
 	}
-	| '(' table_ref ')' alias_opt
+	| '(' table_ref ')' table_alias_asof
 	{
 		// `FROM (t1 JOIN t2 ON ...)`: the parentheses only group the join, so
-		// the AST keeps the inner join unchanged (rendered without the parens,
-		// which stays semantically identical and round-trips).
+		// the AST keeps the inner join unchanged.
 		r := asTableRef($2)
-		if $4 != nil && r != nil {
-			r.Alias = asStr($4)
-			r.HasAlias = true
+		ta := asTableAliasAsOf($4)
+		if r != nil {
+			if ta.hasAlias {
+				r.Alias = ta.alias
+				r.HasAlias = true
+			}
+			if ta.hasAsOf {
+				r.AsOfSnapshot = ta.asOf
+				r.HasAsOfSnapshot = true
+			}
 		}
 		$$ = r
 	}
@@ -735,7 +757,43 @@ table_primary:
 		$$ = r
 	}
 
-// json_table_spec 是 JSON_TABLE(...) 的 COLUMNS (...) 子句。
+// table_alias_asof 是表引用的「[AS] 别名 + OB 闪回后缀 AS OF SNAPSHOT <expr>」。
+// 单独的非终结符让 `AS` 之后的 OF / 标识符由同一个向前看符号区分，避免
+// alias_opt 先把 `AS` 当别名前缀移进、再在 OF 处报错。
+// <expr> 可为整数（秒偏移）、时间戳字符串或 NULL（当前最新）；
+// 只有写了该子句才置 hasAsOf，因此「未设置」与「设为 NULL 字面量」可区分。
+table_alias_asof:
+	/*empty*/
+	{
+		$$ = tableAliasAsOf{}
+	}
+	| AS NAME_OB
+	{
+		$$ = tableAliasAsOf{alias: asIdentName($2), hasAlias: true}
+	}
+	| NAME_OB
+	{
+		$$ = tableAliasAsOf{alias: asIdentName($1), hasAlias: true}
+	}
+	| AS OF SNAPSHOT expr
+	{
+		gateFeat(yylex, feature.FAsOfSnapshot, "AS OF SNAPSHOT requires OceanBase 4.0+")
+
+		$$ = tableAliasAsOf{asOf: asExpr($4), hasAsOf: true}
+	}
+	| AS NAME_OB AS OF SNAPSHOT expr
+	{
+		gateFeat(yylex, feature.FAsOfSnapshot, "AS OF SNAPSHOT requires OceanBase 4.0+")
+
+		$$ = tableAliasAsOf{alias: asIdentName($2), hasAlias: true, asOf: asExpr($6), hasAsOf: true}
+	}
+	| NAME_OB AS OF SNAPSHOT expr
+	{
+		gateFeat(yylex, feature.FAsOfSnapshot, "AS OF SNAPSHOT requires OceanBase 4.0+")
+
+		$$ = tableAliasAsOf{alias: asIdentName($1), hasAlias: true, asOf: asExpr($5), hasAsOf: true}
+	}
+
 json_table_spec:
 	COLUMNS '(' json_table_col_list ')'
 	{

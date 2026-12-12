@@ -250,6 +250,11 @@ func (f *formatter) tableRef(r *ast.TableRef) {
 		if r.HasAlias {
 			f.printf(" AS %s", f.quoteIfNeeded(r.Alias))
 		}
+		// OB 闪回查询：AS OF SNAPSHOT <expr>（别名之后、索引提示之前）。
+		if r.HasAsOfSnapshot {
+			f.raw(" AS OF SNAPSHOT ")
+			f.expr(r.AsOfSnapshot)
+		}
 		if len(r.IndexHints) > 0 {
 			f.indexHints(r.IndexHints)
 		}
@@ -268,7 +273,16 @@ func (f *formatter) tableRef(r *ast.TableRef) {
 		if r.HasAlias {
 			f.printf(" AS %s", f.quoteIfNeeded(r.Alias))
 		}
+		if r.HasAsOfSnapshot {
+			f.raw(" AS OF SNAPSHOT ")
+			f.expr(r.AsOfSnapshot)
+		}
 	case ast.RefJoin:
+		// 带 AS OF SNAPSHOT 的 join 必须保留括号，否则后缀会挂到右表上。
+		wrap := r.HasAsOfSnapshot
+		if wrap {
+			f.raw("(")
+		}
 		f.tableRef(r.Left)
 		f.printf(" %s ", r.JoinType)
 		f.tableRef(r.Right)
@@ -284,6 +298,11 @@ func (f *formatter) tableRef(r *ast.TableRef) {
 				f.raw(f.ident(u))
 			}
 			f.raw(")")
+		}
+		if wrap {
+			f.raw(")")
+			f.raw(" AS OF SNAPSHOT ")
+			f.expr(r.AsOfSnapshot)
 		}
 	}
 }

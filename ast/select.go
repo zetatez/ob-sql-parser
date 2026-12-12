@@ -68,6 +68,11 @@ type TableRef struct {
 	// RefJsonTable: JSON_TABLE(expr, path COLUMNS (...)) 表函数。
 	JsonTable *JsonTableSpec
 
+	// AsOfSnapshot 是 OB 闪回查询后缀 AS OF SNAPSHOT <expr>；HasAsOfSnapshot
+	// 区分「没写该子句」与「写了但取值为 NULL 字面量」。
+	AsOfSnapshot    Expression
+	HasAsOfSnapshot bool
+
 	// RefJoin
 	JoinType string // "JOIN","INNER JOIN","LEFT [OUTER] JOIN","RIGHT","CROSS","STRAIGHT_JOIN","NATURAL ..."
 	Left     *TableRef

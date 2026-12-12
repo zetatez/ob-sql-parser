@@ -24,7 +24,7 @@
 | --- | --- | --- |
 | 投影 / 别名 | 支持 | `SELECT a, b AS x, t.*` |
 | DISTINCT / ALL | 支持 | `SELECT DISTINCT a FROM t` |
-| FROM 源 | 支持 | 表、`db.tbl`、派生表 `(SELECT ...) x`、`LATERAL (...)`、`JSON_TABLE(expr, 'path' COLUMNS (col type PATH 'path' [NULL\|ERROR\|DEFAULT expr ON EMPTY/ERROR], ...)) [AS] x`（门控4.2） |
+| FROM 源 | 支持 | 表、`db.tbl`、派生表 `(SELECT ...) x`、`LATERAL (...)`、`JSON_TABLE(expr, 'path' COLUMNS (col type PATH 'path' [NULL\|ERROR\|DEFAULT expr ON EMPTY/ERROR], ...)) [AS] x`（门控4.2）、OB 闪回查询 `t [alias] AS OF SNAPSHOT <expr>`（整数秒偏移/时间戳/NULL，门控4.0） |
 | JOIN | 支持 | `[INNER] JOIN`、`LEFT/RIGHT [OUTER]`、`FULL`、`CROSS`、`STRAIGHT_JOIN`、`NATURAL`、`ON`/`USING` |
 | 索引提示 | 支持 | `USE/FORCE/IGNORE INDEX [FOR JOIN\|ORDER BY\|GROUP BY] (idx)` |
 | WHERE | 支持 | 任意布尔表达式 |
