@@ -69,6 +69,11 @@ func (n *MemberOfExpr) Children() []Node {
 	return append(out, enode(n.List)...)
 }
 
+func (n *QuantifiedExpr) Children() []Node {
+	out := childrenOf(n.Expr)
+	return append(out, childrenOf(n.Query)...)
+}
+
 func (n *MatchAgainstExpr) Children() []Node { return childrenOf(n.Against) }
 
 func (n *GroupingSetExpr) Children() []Node {
@@ -107,6 +112,7 @@ func (n *HelpStmt) Children() []Node                { return childrenOf(n.Target
 func (n *TableMaintStmt) Children() []Node          { return nil }
 func (n *RenameTableStmt) Children() []Node         { return nil }
 func (n *PurgeStmt) Children() []Node               { return nil }
+func (n *ResetStmt) Children() []Node               { return nil }
 func (n *FlashbackTableStmt) Children() []Node      { return nil }
 func (n *CreateMViewStmt) Children() []Node         { return childrenOf(n.Select) }
 func (n *AlterViewStmt) Children() []Node           { return childrenOf(n.Select) }
@@ -216,10 +222,17 @@ func (n *TableRef) Children() []Node {
 		return childrenOf(n.Subquery)
 	case RefJoin:
 		return childrenOf(n.Left, n.Right, n.On)
+	case RefJsonTable:
+		if n.JsonTable == nil {
+			return nil
+		}
+		return childrenOf(n.JsonTable.Expr)
 	default:
 		return nil
 	}
 }
+
+func (n *JsonTableSpec) Children() []Node { return childrenOf(n.Expr) }
 
 func (n *SelectBody) Children() []Node {
 	var out []Node
@@ -227,6 +240,7 @@ func (n *SelectBody) Children() []Node {
 		out = append(out, expressionOfItem(&n.Items[i]))
 	}
 	out = append(out, inode(n.From)...)
+	out = append(out, varNodes(n.IntoVars)...)
 	out = append(out, n.Where)
 	out = append(out, enode(n.GroupBy)...)
 	out = append(out, n.Having)
@@ -243,6 +257,9 @@ func (n *SelectBody) Children() []Node {
 
 func (n *SelectStmt) Children() []Node {
 	var out []Node
+	if n.With != nil {
+		out = append(out, n.With)
+	}
 	for _, b := range n.Bodies {
 		out = append(out, b)
 	}
@@ -257,6 +274,22 @@ func (n *SelectStmt) Children() []Node {
 	if n.Limit != nil {
 		out = append(out, n.Limit.Count, n.Limit.Offset)
 	}
+	return out
+}
+
+func (n *WithClause) Children() []Node {
+	out := make([]Node, 0, len(n.CTEs))
+	for _, c := range n.CTEs {
+		if c != nil {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func (n *CTE) Children() []Node {
+	out := idNodes(n.Columns)
+	out = append(out, n.Select)
 	return out
 }
 
@@ -302,6 +335,17 @@ func idNodes(ids []*Identifier) []Node {
 	for _, id := range ids {
 		if id != nil {
 			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// varNodes converts []*Variable to []Node (nil-safe).
+func varNodes(vars []*Variable) []Node {
+	out := make([]Node, 0, len(vars))
+	for _, v := range vars {
+		if v != nil {
+			out = append(out, v)
 		}
 	}
 	return out

@@ -75,6 +75,8 @@ func (f *formatter) exprString(e ast.Expression) string {
 		}
 		sb.WriteString(")")
 		return sb.String()
+	case *ast.QuantifiedExpr:
+		return f.exprString(v.Expr) + " " + v.Op + " " + v.Quantifier + " (" + Format(v.Query) + ")"
 	case *ast.MatchAgainstExpr:
 		var sb strings.Builder
 		sb.WriteString("MATCH (")
@@ -126,6 +128,9 @@ func (f *formatter) exprString(e ast.Expression) string {
 func (f *formatter) literalString(v *ast.Literal) string {
 	switch v.LitType {
 	case ast.LitNull:
+		if v.Text != "" && strings.EqualFold(v.Text, "DEFAULT") {
+			return "DEFAULT"
+		}
 		return "NULL"
 	case ast.LitBool:
 		if v.Value == "true" {
@@ -140,6 +145,9 @@ func (f *formatter) literalString(v *ast.Literal) string {
 		prefix := ""
 		if v.Charset != "" {
 			prefix = "_" + v.Charset
+		}
+		if v.Prefix != "" {
+			prefix = v.Prefix
 		}
 		return prefix + f.stringLiteral(val)
 	case ast.LitHex, ast.LitBit:
@@ -303,14 +311,25 @@ func (f *formatter) windowSpecInner(w *ast.WindowSpec) string {
 		} else {
 			sb.WriteString(w.FrameStart)
 		}
+		if w.Exclude != "" {
+			sb.WriteString(" ")
+			sb.WriteString(w.Exclude)
+		}
 	}
 	return sb.String()
 }
 func (f *formatter) castString(v *ast.CastExpr) string {
+	if v.ConvertUsing {
+		return "CONVERT(" + f.exprString(v.Expr) + " USING " + v.TypeName + ")"
+	}
 	if v.IsConvert {
 		return "CONVERT(" + f.exprString(v.Expr) + ", " + f.dataTypeString(v) + ")"
 	}
-	return "CAST(" + f.exprString(v.Expr) + " AS " + f.dataTypeString(v) + ")"
+	s := "CAST(" + f.exprString(v.Expr) + " AS " + f.dataTypeString(v)
+	if v.Charset != "" {
+		s += " CHARSET " + v.Charset
+	}
+	return s + ")"
 }
 func (f *formatter) dataTypeString(v *ast.CastExpr) string {
 	var sb strings.Builder

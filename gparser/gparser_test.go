@@ -1,6 +1,7 @@
 package gparser
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/zetatez/ob-sql-parser/ast"
@@ -540,6 +541,22 @@ func TestExtraRoundTrip(t *testing.T) {
 		"ALTER TABLE t CONVERT TO CHARACTER SET utf8mb4",
 		"ALTER TABLE t CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_bin",
 		"ALTER TABLE t AUTO_INCREMENT = 100",
+		// 批次3：ALTER TABLE 表选项入口 / RENAME AS / 分区维护 / TABLESPACE / ORDER BY
+		"ALTER TABLE t ENGINE=InnoDB",
+		"ALTER TABLE t ENGINE InnoDB",
+		"ALTER TABLE t ROW_FORMAT=DYNAMIC",
+		"ALTER TABLE t COMMENT='x'",
+		"ALTER TABLE t DEFAULT COLLATE=utf8mb4_bin",
+		"ALTER TABLE t RENAME AS t2",
+		"ALTER TABLE t ANALYZE PARTITION p0",
+		"ALTER TABLE t CHECK PARTITION p0, p1",
+		"ALTER TABLE t OPTIMIZE PARTITION ALL",
+		"ALTER TABLE t REBUILD PARTITION p0",
+		"ALTER TABLE t REPAIR PARTITION p0",
+		"ALTER TABLE t DISCARD TABLESPACE",
+		"ALTER TABLE t IMPORT TABLESPACE",
+		"ALTER TABLE t ORDER BY a DESC",
+		"ALTER TABLE t ENABLE ROW LEVEL SECURITY",
 		// SELECT INTO OUTFILE / EXPLAIN / DIAGNOSTICS / FLUSH
 		"SELECT a FROM t INTO OUTFILE '/tmp/x'",
 		"SELECT a FROM t INTO OUTFILE '/tmp/x' FIELDS TERMINATED BY ','",
@@ -616,6 +633,24 @@ func TestExtraRoundTrip(t *testing.T) {
 		"CREATE PROCEDURE p() BEGIN DECLARE mycond CONDITION FOR 1062; END",
 		"SET CHARACTER SET utf8mb4",
 		"SET @x := 1",
+		// 批次1：CTE 挂 AST / ! 算子 / FROM ONLY / N'' / := / 表选项 opt_equal
+		"WITH c AS (SELECT 1) SELECT * FROM c",
+		"WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 3) SELECT * FROM c",
+		"WITH a AS (SELECT 1), b AS (SELECT 2) SELECT * FROM a, b",
+		"SELECT !a FROM t",
+		"SELECT * FROM t WHERE !(a = 1)",
+		"SELECT * FROM ONLY t",
+		"SELECT * FROM ONLY t AS x WHERE x.a = 1",
+		"SELECT N'abc'",
+		"SET @v := 1, @w := 2",
+		"SET GLOBAL x := 1",
+		"UPDATE t SET a := 1 WHERE id = 2",
+		"CREATE TABLE t (id INT) ENGINE InnoDB",
+		"CREATE TABLE t (id INT) AUTO_INCREMENT 100",
+		"CREATE TABLE t (id INT) CHARSET utf8mb4",
+		"CREATE TABLE t (id INT) CHARACTER SET=utf8mb4",
+		"CREATE TABLE t (id INT) COLLATE utf8mb4_bin",
+		"CREATE TABLE t (id INT) TABLEGROUP tg1",
 		"SHOW VARIABLES WHERE Variable_name = 'x'",
 		"SHOW STATUS LIKE 'Ssl%'",
 		"SHOW TABLES FROM mydb WHERE Tables_in_mydb LIKE 'a%'",
@@ -670,6 +705,79 @@ func TestExtraRoundTrip(t *testing.T) {
 		"DELETE FROM t1, t2 USING t1 JOIN t2 ON t1.id = t2.id WHERE t1.x = 1",
 		"DELETE FROM t WHERE a = 1 RETURNING a",
 		"DELETE QUICK FROM t WHERE a = 1",
+		// 批次2：例程特征子句（obdump/mysqldump 风格）
+		"CREATE PROCEDURE p1() DETERMINISTIC COMMENT 'x' BEGIN SET @a = 1; END",
+		"CREATE DEFINER = 'root'@'%' PROCEDURE p2(IN x INT) NO SQL BEGIN SET @a = x; END",
+		"CREATE DEFINER = 'root'@'%' FUNCTION f1(a INT) RETURNS INT READS SQL DATA BEGIN RETURN a; END",
+		"CREATE PROCEDURE p3() LANGUAGE SQL NOT DETERMINISTIC SQL SECURITY INVOKER CONTAINS SQL BEGIN SET @a = 1; END",
+		"CREATE PROCEDURE p4() MODIFIES SQL DATA SQL SECURITY DEFINER COMMENT 'c' BEGIN SELECT 1; END",
+		// 批次2：CREATE TRIGGER
+		"CREATE TRIGGER trg1 BEFORE INSERT ON t FOR EACH ROW SET @a = 1",
+		"CREATE DEFINER = 'root'@'%' TRIGGER trg2 AFTER UPDATE ON t FOR EACH ROW BEGIN SET @x = 1; END",
+		"CREATE TRIGGER trg3 BEFORE DELETE ON t FOR EACH ROW PRECEDES trg1 SET @x = 1",
+		// 批次2：CREATE EVENT
+		"CREATE EVENT IF NOT EXISTS ev1 ON SCHEDULE EVERY 1 HOUR STARTS '2024-01-01 00:00:00' ENDS '2025-01-01 00:00:00' ON COMPLETION PRESERVE ENABLE COMMENT 'e' DO SET @x = 1",
+		"CREATE DEFINER = 'root'@'%' EVENT ev2 ON SCHEDULE AT '2024-06-01 00:00:00' ON COMPLETION NOT PRESERVE DISABLE ON SLAVE DO BEGIN SET @x = 1; END",
+		// 批次2：视图与索引修饰
+		"CREATE ALGORITHM = MERGE DEFINER = 'root'@'%' SQL SECURITY DEFINER VIEW v1 AS SELECT a FROM t WITH CASCADED CHECK OPTION",
+		"CREATE OR REPLACE ALGORITHM = TEMPTABLE VIEW v2 (x) AS SELECT a FROM t WITH LOCAL CHECK OPTION",
+		"CREATE FULLTEXT INDEX ft ON t (body)",
+		"CREATE SPATIAL INDEX sp ON t (g)",
+		"CREATE UNIQUE INDEX uq ON t (a) USING BTREE KEY_BLOCK_SIZE = 8 WITH PARSER ngram COMMENT 'c' INVISIBLE",
+		"SHOW CREATE EVENT ev1",
+		"SHOW TENANT",
+		// 批次4：量词子查询、IS UNKNOWN/DISTINCT FROM、DEFAULT()、BINARY 前缀
+		"SELECT a FROM t WHERE a > ANY (SELECT b FROM u)",
+		"SELECT a FROM t WHERE a = SOME (SELECT b FROM u)",
+		"SELECT a FROM t WHERE a < ALL (SELECT b FROM u)",
+		"SELECT a IS UNKNOWN FROM t",
+		"SELECT a IS NOT UNKNOWN FROM t",
+		"SELECT a IS DISTINCT FROM b FROM t",
+		"SELECT a IS NOT DISTINCT FROM b FROM t",
+		"SELECT DEFAULT(a) FROM t",
+		"INSERT INTO t VALUES (DEFAULT)",
+		"SELECT BINARY 'a' = 'A'",
+		// 批次4：CAST/CONVERT 补形态
+		"SELECT CAST(1 AS SIGNED INTEGER)",
+		"SELECT CAST(1 AS CHAR(10) CHARSET utf8mb4)",
+		"SELECT CONVERT('x' USING utf8mb4)",
+		// 批次4：窗口 EXCLUDE / GROUPS 帧
+		"SELECT SUM(a) OVER (ORDER BY b ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW EXCLUDE TIES) FROM t",
+		"SELECT SUM(a) OVER (ORDER BY b GROUPS BETWEEN 1 PRECEDING AND CURRENT ROW) FROM t",
+		// 批次4：查询结构补形态
+		"SELECT 1 UNION DISTINCT SELECT 2",
+		"VALUES (1, 2), (3, 4)",
+		"VALUES ROW(1, 2), ROW(3, 4)",
+		"TABLE t",
+		"SELECT * FROM t FOR UPDATE OF t",
+		"SELECT * FROM t FOR UPDATE OF t1, t2 NOWAIT",
+		"SELECT * FROM (t1 JOIN t2 ON t1.a = t2.a)",
+		"SELECT * FROM (t1 JOIN t2 ON t1.a = t2.a) AS j",
+		// 批次5：SELECT INTO 变量、LOAD DATA/XML 尾子句、SET 值形态、事务尾、管理语句、裸账号
+		"SELECT a FROM t INTO @x",
+		"SELECT a, b FROM t INTO @x, @y",
+		"LOAD DATA INFILE 'f' INTO TABLE t CHARACTER SET utf8mb4",
+		"LOAD DATA INFILE 'f' INTO TABLE t FIELDS TERMINATED BY ',' OPTIONALLY ENCLOSED BY '\"' ESCAPED BY '\\\\'",
+		"LOAD DATA INFILE 'f' INTO TABLE t LINES STARTING BY '>' TERMINATED BY '\\n'",
+		"LOAD DATA INFILE 'f' INTO TABLE t SET a=1, b=2",
+		"LOAD DATA INFILE 'f' INTO TABLE t CHARACTER SET utf8mb4 FIELDS TERMINATED BY ',' OPTIONALLY ENCLOSED BY '\"' ESCAPED BY '\\\\' LINES STARTING BY '>' TERMINATED BY '\\n' IGNORE 1 LINES (a, b) SET a=1",
+		"LOAD XML INFILE 'f.xml' INTO TABLE t",
+		"LOAD XML LOCAL INFILE 'f.xml' REPLACE INTO TABLE t ROWS IDENTIFIED BY '<row>'",
+		"SET x=ON",
+		"SET x=OFF",
+		"SET x=DEFAULT",
+		"START TRANSACTION WITH CONSISTENT SNAPSHOT",
+		"COMMIT RELEASE",
+		"COMMIT AND NO CHAIN",
+		"ROLLBACK AND NO RELEASE",
+		"CHECK TABLE t",
+		"CHECK TABLE t1, t2",
+		"RESET MASTER",
+		"PURGE BINARY LOGS TO 'mysql-bin.000010'",
+		"PURGE BINARY LOGS BEFORE '2024-01-01 00:00:00'",
+		"SHOW CREATE USER u@localhost",
+		"CREATE USER u@localhost",
+		"RENAME USER u@localhost TO v@localhost",
 	}
 	for _, sql := range cases {
 		t.Run(sql, func(t *testing.T) {
@@ -745,6 +853,13 @@ func TestFeatureGating(t *testing.T) {
 		{"MERGE INTO t USING u ON t.id = u.id WHEN MATCHED THEN DELETE", "4.3.0", false},
 		{"MERGE INTO t USING u ON t.id = u.id WHEN MATCHED THEN DELETE", "4.4.0", true},
 		{"CREATE TABLE t (id INT) PARTITION BY RANGE (id) PARTITIONS AUTO", "4.0.0", true},
+		// WITH COLUMN GROUP（列存二级索引）：since 4.3
+		{"CREATE TABLE t (a INT) WITH COLUMN GROUP (all columns)", "4.2.5", false},
+		{"CREATE TABLE t (a INT) WITH COLUMN GROUP (all columns)", "4.3.0", true},
+		{"CREATE INDEX i ON t (a) WITH COLUMN GROUP (all columns)", "4.2.5", false},
+		{"CREATE INDEX i ON t (a) WITH COLUMN GROUP (all columns)", "4.3.0", true},
+		{"ALTER TABLE t ADD INDEX i (a) WITH COLUMN GROUP (all columns)", "4.2.5", false},
+		{"ALTER TABLE t ADD INDEX i (a) WITH COLUMN GROUP (all columns)", "4.4.0", true},
 		{"SELECT a FROM t GROUP BY GROUPING SETS ((a), (b))", "4.2.5", false},
 		{"SELECT a FROM t GROUP BY GROUPING SETS ((a), (b))", "4.3.0", false},
 		{"SELECT a FROM t GROUP BY GROUPING SETS ((a), (b))", "4.4.0", true},
@@ -1278,5 +1393,200 @@ func TestUpdateDeleteExtras(t *testing.T) {
 	st = parseAll(t, "DELETE QUICK FROM t WHERE a = 1")
 	if st[0].(*ast.DeleteStmt).Mods != "QUICK" {
 		t.Fatal("delete mod not preserved")
+	}
+}
+
+// TestBatch6TableOptions 覆盖 UNION 表选项、保留字取值与 TABLESPACE ... STORAGE DISK。
+func TestBatch6TableOptions(t *testing.T) {
+	st := parseAll(t, "CREATE TABLE t (a INT) UNION=(t1, t2)")
+	opt := st[0].(*ast.CreateTableStmt).Options[0]
+	if opt.Name != "union" || opt.Value != "(t1, t2)" {
+		t.Fatalf("union list option: %+v", opt)
+	}
+	if got := formatter.Format(st[0]); !strings.Contains(got, "UNION=(t1, t2)") {
+		t.Fatalf("union list not rendered: %s", got)
+	}
+	st = parseAll(t, "CREATE TABLE t (a INT) UNION=t1")
+	if opt := st[0].(*ast.CreateTableStmt).Options[0]; opt.Name != "union" || opt.Value != "t1" {
+		t.Fatalf("union single option: %+v", opt)
+	}
+	// 保留字取值 + TABLESPACE 后缀
+	for _, s := range []string{
+		"CREATE TABLE t (a INT) SECONDARY_ENGINE=NULL",
+		"CREATE TABLE t (a INT) ROW_FORMAT=DEFAULT",
+		"CREATE TABLE t (a INT) PACK_KEYS=DEFAULT",
+		"CREATE TABLE t (a INT) STATS_PERSISTENT=DEFAULT",
+		"CREATE TABLE t (a INT) STATS_AUTO_RECALC=DEFAULT",
+		"CREATE TABLE t (a INT) TABLESPACE ts1 STORAGE DISK",
+	} {
+		out := formatter.Format(parseAll(t, s)[0])
+		parseAll(t, out)
+	}
+	if got := formatter.Format(parseAll(t, "CREATE TABLE t (a INT) TABLESPACE ts1 STORAGE DISK")[0]); !strings.Contains(got, "TABLESPACE ts1 STORAGE DISK") {
+		t.Fatalf("tablespace storage not rendered: %s", got)
+	}
+}
+
+// TestBatch6ColumnAttr 覆盖列级 VISIBLE/KEY/CONSTRAINT CHECK/[NOT] ENFORCED/*_ATTRIBUTE/ASCII/UNICODE。
+func TestBatch6ColumnAttr(t *testing.T) {
+	st := parseAll(t, "CREATE TABLE t (a INT VISIBLE)")
+	if !st[0].(*ast.CreateTableStmt).Columns[0].Visible {
+		t.Fatal("column VISIBLE lost")
+	}
+	st = parseAll(t, "CREATE TABLE t (a INT KEY)")
+	if !st[0].(*ast.CreateTableStmt).Columns[0].PrimaryKey {
+		t.Fatal("column KEY lost")
+	}
+	st = parseAll(t, "CREATE TABLE t (a INT CONSTRAINT c CHECK (a > 0) NOT ENFORCED)")
+	col := st[0].(*ast.CreateTableStmt).Columns[0]
+	if col.CheckName != "c" || col.CheckEnforced != "NOT ENFORCED" || col.Check == nil {
+		t.Fatalf("column check attrs: %+v", col)
+	}
+	if got := formatter.Format(st[0]); !strings.Contains(got, "CONSTRAINT c CHECK (a > 0) NOT ENFORCED") {
+		t.Fatalf("check not rendered: %s", got)
+	}
+	st = parseAll(t, "CREATE TABLE t (a INT ENGINE_ATTRIBUTE='{}' SECONDARY_ENGINE_ATTRIBUTE='{}')")
+	col = st[0].(*ast.CreateTableStmt).Columns[0]
+	if col.EngineAttr != "{}" || col.SecondaryAttr != "{}" {
+		t.Fatalf("engine attributes: %+v", col)
+	}
+	if got := formatter.Format(st[0]); !strings.Contains(got, "ENGINE_ATTRIBUTE '{}'") {
+		t.Fatalf("engine attribute not rendered: %s", got)
+	}
+	// ASCII/UNICODE 归一化为字符集
+	for _, s := range []string{
+		"CREATE TABLE t (a VARCHAR(10) ASCII)",
+		"CREATE TABLE t (a VARCHAR(10) UNICODE)",
+	} {
+		parseAll(t, formatter.Format(parseAll(t, s)[0]))
+	}
+}
+
+// TestBatch6MultiWordTypes 覆盖多词类型名。
+func TestBatch6MultiWordTypes(t *testing.T) {
+	for _, tc := range []struct{ src, want string }{
+		{"CREATE TABLE t (a DOUBLE PRECISION)", "DOUBLE PRECISION"},
+		{"CREATE TABLE t (a NATIONAL VARCHAR(10))", "NVARCHAR(10)"},
+		{"CREATE TABLE t (a CHARACTER VARYING(10))", "VARCHAR(10)"},
+		{"CREATE TABLE t (a LONG VARCHAR(10))", "LONG VARCHAR(10)"},
+	} {
+		out := formatter.Format(parseAll(t, tc.src)[0])
+		if !strings.Contains(out, tc.want) {
+			t.Fatalf("%s: want %q in %q", tc.src, tc.want, out)
+		}
+		parseAll(t, out)
+	}
+}
+
+// TestBatch6JsonTable 覆盖 JSON_TABLE 表引用与版本门控。
+func TestBatch6JsonTable(t *testing.T) {
+	src := "SELECT * FROM JSON_TABLE(doc, '$.a' COLUMNS (x INT PATH '$.x')) AS jt"
+	st := parseAll(t, src)
+	if _, ok := st[0].(*ast.SelectStmt); !ok {
+		t.Fatalf("json_table statement: %#v", st[0])
+	}
+	out := formatter.Format(st[0])
+	if !strings.Contains(out, "JSON_TABLE(") || !strings.Contains(out, "PATH '$.x'") {
+		t.Fatalf("json_table not rendered: %s", out)
+	}
+	parseAll(t, out)
+	// ON EMPTY / ON ERROR 与多列
+	parseAll(t, "SELECT * FROM JSON_TABLE(doc, '$.a' COLUMNS (x INT PATH '$.x' NULL ON EMPTY ERROR ON ERROR, y VARCHAR(8) PATH '$.y')) jt")
+	// 版本门控：4.2 起
+	if _, err := Parse(mustLex(t, src), Options{Version: version.MustParse("4.1.1")}); err == nil {
+		t.Fatal("JSON_TABLE should be rejected before 4.2")
+	}
+	if _, err := Parse(mustLex(t, src), Options{Version: version.MustParse("4.2.0")}); err != nil {
+		t.Fatalf("JSON_TABLE should be accepted from 4.2: %v", err)
+	}
+}
+
+// TestBatch5SelectIntoVars 覆盖 SELECT ... INTO @var（FROM 之前的写法）。
+func TestBatch5SelectIntoVars(t *testing.T) {
+	for _, src := range []string{
+		"SELECT a INTO @v FROM t",
+		"SELECT a, b INTO @v, @w FROM t",
+		"SELECT a INTO @v FROM t WHERE a > 1",
+	} {
+		st := parseAll(t, src)
+		body := st[0].(*ast.SelectStmt).Bodies[0]
+		if len(body.IntoVars) == 0 {
+			t.Fatalf("%s: INTO vars lost", src)
+		}
+		out := formatter.Format(st[0])
+		if !strings.Contains(out, "INTO @") {
+			t.Fatalf("%s: not rendered: %s", src, out)
+		}
+		parseAll(t, out)
+	}
+	// 行尾 INTO 仍走 select_stmt 的 opt_into_file，两种写法互不干扰
+	parseAll(t, "SELECT a FROM t INTO OUTFILE '/tmp/x'")
+}
+
+// TestBatch5LoadData 覆盖 LOAD DATA 的 CHARACTER SET / ENCLOSED / ESCAPED /
+// LINES STARTING BY / 末尾 SET 与 LOAD XML。
+func TestBatch5LoadData(t *testing.T) {
+	st := parseAll(t, "LOAD DATA INFILE '/tmp/a.csv' INTO TABLE t CHARACTER SET utf8mb4 FIELDS TERMINATED BY ',' OPTIONALLY ENCLOSED BY '\"' ESCAPED BY '\\\\' LINES STARTING BY '>' TERMINATED BY '\\n' (a, b) SET b=2")
+	ld := st[0].(*ast.LoadDataStmt)
+	if ld.Charset != "utf8mb4" || ld.EnclosedBy == "" || ld.EscapedBy == "" ||
+		ld.LinesStartingBy != ">" || len(ld.Columns) != 2 || len(ld.Set) != 1 {
+		t.Fatalf("load data fields: %+v", ld)
+	}
+	out := formatter.Format(st[0])
+	for _, want := range []string{"CHARACTER SET utf8mb4", "ESCAPED BY", "LINES STARTING BY", "SET b = 2"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %q in %s", want, out)
+		}
+	}
+	parseAll(t, out)
+	// LOAD XML
+	st = parseAll(t, "LOAD XML LOCAL INFILE '/tmp/a.xml' REPLACE INTO TABLE t ROWS IDENTIFIED BY '<row>'")
+	if x := st[0].(*ast.LoadDataStmt); !x.Xml || x.RowsTag != "<row>" {
+		t.Fatalf("load xml fields: %+v", x)
+	}
+	parseAll(t, formatter.Format(st[0]))
+}
+
+// TestBatch5SetTxnMaint 覆盖 SET 值形态、事务选项与管理语句。
+func TestBatch5SetTxnMaint(t *testing.T) {
+	for _, src := range []string{"SET x=ON", "SET x=OFF", "SET x=DEFAULT", "SET NAMES utf8mb4 COLLATE utf8mb4_bin"} {
+		out := formatter.Format(parseAll(t, src)[0])
+		parseAll(t, out)
+	}
+	if out := formatter.Format(parseAll(t, "SET NAMES utf8mb4 COLLATE utf8mb4_bin")[0]); !strings.Contains(out, "COLLATE utf8mb4_bin") {
+		t.Fatalf("names collate lost: %s", out)
+	}
+	for _, src := range []string{
+		"START TRANSACTION WITH CONSISTENT SNAPSHOT",
+		"COMMIT RELEASE",
+		"COMMIT AND NO CHAIN",
+		"ROLLBACK AND NO RELEASE",
+		"CHECK TABLE t",
+		"RESET MASTER",
+		"PURGE BINARY LOGS TO 'binlog.000123'",
+		"PURGE BINARY LOGS BEFORE '2024-01-01 00:00:00'",
+	} {
+		parseAll(t, formatter.Format(parseAll(t, src)[0]))
+	}
+	if out := formatter.Format(parseAll(t, "COMMIT AND NO CHAIN")[0]); !strings.Contains(out, "AND NO CHAIN") {
+		t.Fatalf("no chain lost: %s", out)
+	}
+}
+
+// TestBatch5BareUser 覆盖裸账号 u@localhost，并确认 @var 不受影响。
+func TestBatch5BareUser(t *testing.T) {
+	for _, src := range []string{
+		"CREATE USER u@localhost IDENTIFIED BY 'p'",
+		"SHOW CREATE USER u@localhost",
+	} {
+		out := formatter.Format(parseAll(t, src)[0])
+		if !strings.Contains(out, "u") || !strings.Contains(out, "localhost") {
+			t.Fatalf("%s: not preserved: %s", src, out)
+		}
+		parseAll(t, out)
+	}
+	// @var 不得被裸账号规则吞掉
+	for _, src := range []string{"SELECT @x", "SET @x=1", "SET @x := 1"} {
+		parseAll(t, formatter.Format(parseAll(t, src)[0]))
 	}
 }

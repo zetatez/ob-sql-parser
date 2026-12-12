@@ -97,9 +97,12 @@ func (l *Lexer) Next() (token.Token, error) {
 		return l.scanHexBit(start, token.BITSTRING)
 	}
 	if (c == 'n' || c == 'N') && l.peekAt(1) == '\'' {
-
 		l.advance()
-		return l.scanString()
+		tok, err := l.scanString()
+		// N'abc' is the national-character-set spelling; keep the prefix so
+		// the formatter can render it back.
+		tok.Keyword = "N"
+		return tok, err
 	}
 
 	if c == '_' && l.peekAt(1) != '\'' && l.identFollows(1) {

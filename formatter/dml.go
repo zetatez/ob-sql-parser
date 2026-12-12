@@ -152,9 +152,18 @@ func (f *formatter) assignments(assigns []ast.Assignment) {
 		if i > 0 {
 			f.raw(", ")
 		}
-		f.printf("%s = ", f.ident(a.Column))
+		f.printf("%s %s ", f.ident(a.Column), assignOp(a.Op))
 		f.expr(a.Expr)
 	}
+}
+
+// assignOp renders the operator of an assignment: `:=` when the source used
+// the legacy spelling, `=` otherwise.
+func assignOp(op string) string {
+	if op == ":=" {
+		return ":="
+	}
+	return "="
 }
 func (f *formatter) mergeWhen(w *ast.MergeWhen) {
 	f.raw(" WHEN ")

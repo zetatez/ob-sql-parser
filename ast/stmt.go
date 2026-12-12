@@ -387,6 +387,9 @@ type PurgeStmt struct {
 	Kind  string // "TABLE","INDEX","RECYCLEBIN"
 	Table *Identifier
 	Index *Identifier
+	// BINARY LOGS 形态：TO 'file' 用 Value，BEFORE ts 用 Expr。
+	Value string
+	Expr  Expression
 }
 
 // LoadDataStmt is LOAD DATA [LOCAL] INFILE … .
@@ -399,9 +402,16 @@ type LoadDataStmt struct {
 	Ignore             bool
 	Table              *Identifier
 	FieldsTerminatedBy string
+	Charset            string // CHARACTER SET cs
+	EnclosedBy         string // [OPTIONALLY] ENCLOSED BY 'x'
+	EscapedBy          string // ESCAPED BY 'x'
+	LinesStartingBy    string // LINES STARTING BY 'x'
 	LinesTerminatedBy  string
 	IgnoreLines        Expression
 	Columns            []*Identifier
+	Xml                bool         // LOAD XML
+	RowsTag            string       // LOAD XML ... ROWS IDENTIFIED BY '<tag>'
+	Set                []Assignment // trailing SET a=1, b=2
 }
 
 // FlushStmt is FLUSH [LOCAL] {TABLES …|PRIVILEGES|STATUS}.
@@ -525,7 +535,11 @@ type SetItem struct {
 	IsVariable bool
 	Scope      string // "global","session",""
 	Value      Expression
-	NoValue    bool // SET CHARACTER SET x style: no "= value" suffix
+	NoValue    bool   // SET CHARACTER SET x style: no "= value" suffix
+	Op         string // "=" (default) or ":=" when the source used the legacy form
+	Collate    string // SET NAMES x COLLATE y
+	// Keyword is a keyword value (ON/OFF) that must render bare, not quoted.
+	Keyword string
 }
 
 // UseDbStmt is USE db.
@@ -556,6 +570,10 @@ type BeginStmt struct {
 	Base
 	Work     bool
 	ReadOnly bool
+	// 批次5：START TRANSACTION 与其尾选项（渲染需要区分 BEGIN 与 START）。
+	Start              bool
+	ReadWrite          bool
+	ConsistentSnapshot bool
 }
 
 // CommitStmt is COMMIT.
@@ -564,14 +582,25 @@ type CommitStmt struct {
 	Work    bool
 	Chain   bool // AND CHAIN
 	Release bool // AND RELEASE
+	// 批次5：显式 NO CHAIN / NO RELEASE（与 Chain/Release 互斥）。
+	NoChain   bool
+	NoRelease bool
 }
 
 // RollbackStmt is ROLLBACK.
 type RollbackStmt struct {
 	Base
-	Work    bool
-	Chain   bool // AND CHAIN
-	Release bool // AND RELEASE
+	Work      bool
+	Chain     bool // AND CHAIN
+	Release   bool // AND RELEASE
+	NoChain   bool
+	NoRelease bool
+}
+
+// ResetStmt is RESET MASTER (MySQL replication-state reset).
+type ResetStmt struct {
+	Base
+	Target string // "MASTER", "SLAVE", ...
 }
 
 // SetTransactionStmt is SET [GLOBAL|SESSION] TRANSACTION <characteristics>.

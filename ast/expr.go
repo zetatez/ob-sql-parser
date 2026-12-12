@@ -21,6 +21,7 @@ type Literal struct {
 	Value   string // unescaped value (for hex/bit keeps textual digits)
 	Text    string // exact source text including quote/introducer
 	Charset string // charset introducer, if any (e.g. "utf8mb4")
+	Prefix  string // national-string prefix, if any (e.g. "N")
 }
 
 // Identifier is a (possibly qualified) name such as a, a.b, a.b.c.
@@ -103,6 +104,10 @@ type CastExpr struct {
 	TypeName  string
 	TypeArgs  []Expression
 	IsConvert bool
+	// Charset is the optional `CAST(x AS type CHARSET cs)` tail.
+	Charset string
+	// ConvertUsing marks `CONVERT(x USING cs)`.
+	ConvertUsing bool
 }
 
 // CaseClause is one WHEN ... THEN ... branch.
@@ -166,6 +171,15 @@ type MemberOfExpr struct {
 	Base
 	Expr Expression
 	List []Expression
+}
+
+// QuantifiedExpr is `expr op ANY|SOME|ALL (SELECT ...)`.
+type QuantifiedExpr struct {
+	Base
+	Expr       Expression
+	Op         string // "=", ">", ...
+	Quantifier string // "ANY", "SOME", "ALL"
+	Query      *SelectStmt
 }
 
 // MatchAgainstExpr is MATCH (cols) AGAINST (expr [modifier]).

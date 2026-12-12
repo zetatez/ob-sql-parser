@@ -97,11 +97,33 @@ func (f *formatter) setStmt(v *ast.SetStmt) {
 		if it.Scope != "" {
 			f.printf("%s ", stringsUpper(it.Scope))
 		}
+		// SET NAMES x COLLATE y 不带等号（MySQL 语法）。
+		if it.Name == "NAMES" {
+			f.raw("NAMES ")
+			// 字符集名按裸标识符输出（SET NAMES utf8mb4），不加引号。
+			if lit, ok := it.Value.(*ast.Literal); ok && lit.LitType == ast.LitString {
+				f.raw(lit.Value)
+			} else {
+				f.expr(it.Value)
+			}
+			if it.Collate != "" {
+				f.printf(" COLLATE %s", it.Collate)
+			}
+			continue
+		}
 		f.raw(it.Name)
 		if it.NoValue {
 			continue
 		}
-		f.raw(" = ")
-		f.expr(it.Value)
+		f.raw(" " + assignOp(it.Op) + " ")
+		// ON/OFF 等关键字值原样输出，不加引号、不当标识符转义。
+		if it.Keyword != "" {
+			f.raw(it.Keyword)
+		} else {
+			f.expr(it.Value)
+		}
+		if it.Collate != "" {
+			f.printf(" COLLATE %s", it.Collate)
+		}
 	}
 }

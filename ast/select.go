@@ -16,16 +16,35 @@ type WindowSpec struct {
 	Frame       string // "", "ROWS", "RANGE"
 	FrameStart  string
 	FrameEnd    string
+	Exclude     string // EXCLUDE CURRENT ROW|GROUP|TIES|NO OTHERS
 }
 
 // TableRefKind discriminates table references.
 type TableRefKind string
 
 const (
-	RefTable    TableRefKind = "table"
-	RefSubquery TableRefKind = "subquery"
-	RefJoin     TableRefKind = "join"
+	RefTable     TableRefKind = "table"
+	RefSubquery  TableRefKind = "subquery"
+	RefJoin      TableRefKind = "join"
+	RefJsonTable TableRefKind = "json_table"
 )
+
+// JsonTableSpec is JSON_TABLE(expr, path COLUMNS (...)).
+type JsonTableSpec struct {
+	Base
+	Expr    Expression
+	Path    string
+	Columns []JsonTableCol
+}
+
+// JsonTableCol is one column definition inside JSON_TABLE(... COLUMNS (...)).
+type JsonTableCol struct {
+	Name    string
+	Type    string
+	Path    string
+	OnEmpty string
+	OnError string
+}
 
 // TableRef is a FROM/UPDATE/DELETE source: a table, a derived subquery, or a join.
 type TableRef struct {
@@ -34,6 +53,7 @@ type TableRef struct {
 	Name     *Identifier // for RefTable
 	Alias    string
 	HasAlias bool
+	Only     bool // FROM ONLY t (OceanBase shared-nothing read)
 
 	// RefTable: MySQL index hints (USE/FORCE/IGNORE INDEX ...) and an optional
 	// partition selection PARTITION (p0, p1).
@@ -44,6 +64,9 @@ type TableRef struct {
 	// RefSubquery
 	Subquery *SelectStmt
 	Lateral  bool // LATERAL (subquery)
+
+	// RefJsonTable: JSON_TABLE(expr, path COLUMNS (...)) 表函数。
+	JsonTable *JsonTableSpec
 
 	// RefJoin
 	JoinType string // "JOIN","INNER JOIN","LEFT [OUTER] JOIN","RIGHT","CROSS","STRAIGHT_JOIN","NATURAL ..."
@@ -101,6 +124,9 @@ type SelectBody struct {
 	InShareMode bool   // LOCK IN SHARE MODE
 	NamedWindow []*NamedWindow
 
+	// SELECT ... INTO @a, @b (the mid-position spelling, before FROM).
+	IntoVars []*Variable
+
 	// PROCEDURE ANALYSE(...) (legacy MySQL, kept for completeness).
 	HasProcAnalyse bool
 	ProcAnalyse    []Expression
@@ -128,10 +154,29 @@ type SelectStmt struct {
 	OrderBy []OrderItem
 	Limit   *LimitClause
 
+	// With holds the leading WITH [RECURSIVE] clause of common table
+	// expressions, nil when the statement has none.
+	With *WithClause
+
 	// INTO OUTFILE/DUMPFILE.
 	IntoKind   string // "","OUTFILE","DUMPFILE","@vars"
 	IntoFile   string
 	IntoVars   []*Variable // SELECT ... INTO @a, @b
 	IntoFields string      // FIELDS TERMINATED BY
 	IntoLines  string
+}
+
+// WithClause is the leading WITH [RECURSIVE] list of common table expressions.
+type WithClause struct {
+	Base
+	Recursive bool
+	CTEs      []*CTE
+}
+
+// CTE is one `name [(cols)] AS (select)` entry of a WITH clause.
+type CTE struct {
+	Base
+	Name    *Identifier
+	Columns []*Identifier
+	Select  *SelectStmt
 }

@@ -167,6 +167,9 @@ func (f *formatter) stmt(s ast.Statement) {
 		if v.OrReplace {
 			f.raw("OR REPLACE ")
 		}
+		if v.Definer != "" {
+			f.printf("DEFINER = %s ", v.Definer)
+		}
 		if v.Function {
 			f.printf("FUNCTION %s (", v.Name)
 		} else {
@@ -205,8 +208,53 @@ func (f *formatter) stmt(s ast.Statement) {
 				f.raw(")")
 			}
 		}
+		for _, ft := range v.Features {
+			f.printf(" %s", ft.Name)
+			if ft.Value != "" {
+				if ft.Name == "SQL SECURITY" {
+					f.printf(" %s", ft.Value)
+				} else {
+					f.printf(" %s", f.stringLiteral(ft.Value))
+				}
+			}
+		}
 		f.raw(" ")
 		f.plBlock(v.Body)
+	case *ast.CreateTriggerStmt:
+		f.raw("CREATE ")
+		if v.Definer != "" {
+			f.printf("DEFINER = %s ", v.Definer)
+		}
+		f.printf("TRIGGER %s %s %s ON %s FOR EACH ROW", f.ident(v.Name), v.Time, v.Event, f.ident(v.Table))
+		if v.Order != "" {
+			f.printf(" %s %s", v.Order, f.ident(v.OrderRef))
+		}
+		f.raw(" ")
+		f.plStmt(v.Body)
+	case *ast.CreateEventStmt:
+		f.raw("CREATE ")
+		if v.Definer != "" {
+			f.printf("DEFINER = %s ", v.Definer)
+		}
+		f.raw("EVENT ")
+		if v.IfNotExists {
+			f.raw("IF NOT EXISTS ")
+		}
+		f.raw(f.ident(v.Name))
+		if v.Schedule != "" {
+			f.printf(" %s", v.Schedule)
+		}
+		if v.Completion != "" {
+			f.printf(" %s", v.Completion)
+		}
+		if v.Status != "" {
+			f.printf(" %s", v.Status)
+		}
+		if v.Comment != "" {
+			f.printf(" COMMENT %s", f.stringLiteral(v.Comment))
+		}
+		f.raw(" DO ")
+		f.plStmt(v.Body)
 	case *ast.DropRoutineStmt:
 		if v.Function {
 			f.raw("DROP FUNCTION ")
@@ -418,6 +466,15 @@ func (f *formatter) stmt(s ast.Statement) {
 		if v.OrReplace {
 			f.raw("OR REPLACE ")
 		}
+		if v.Algorithm != "" {
+			f.printf("ALGORITHM = %s ", v.Algorithm)
+		}
+		if v.Definer != "" {
+			f.printf("DEFINER = %s ", v.Definer)
+		}
+		if v.Security != "" {
+			f.printf("SQL SECURITY %s ", v.Security)
+		}
 		f.printf("VIEW %s", f.ident(v.Name))
 		if len(v.Columns) > 0 {
 			f.raw(" ")
@@ -425,6 +482,9 @@ func (f *formatter) stmt(s ast.Statement) {
 		}
 		f.raw(" AS ")
 		f.selectStmt(v.Select)
+		if v.CheckOption != "" {
+			f.printf(" %s", v.CheckOption)
+		}
 	case *ast.DropViewStmt:
 		f.raw("DROP VIEW ")
 		if v.IfExists {
@@ -552,7 +612,11 @@ func (f *formatter) stmt(s ast.Statement) {
 			f.printf("%s TO %s", f.ident(p.From), f.ident(p.To))
 		}
 	case *ast.LoadDataStmt:
-		f.raw("LOAD DATA")
+		if v.Xml {
+			f.raw("LOAD XML")
+		} else {
+			f.raw("LOAD DATA")
+		}
 		if v.Hint != "" {
 			f.printf(" %s", v.Hint)
 		}
@@ -566,10 +630,28 @@ func (f *formatter) stmt(s ast.Statement) {
 			f.raw(" IGNORE")
 		}
 		f.printf(" INTO TABLE %s", f.ident(v.Table))
+		if v.Charset != "" {
+			f.printf(" CHARACTER SET %s", v.Charset)
+		}
+		if v.RowsTag != "" {
+			f.printf(" ROWS IDENTIFIED BY %s", f.stringLiteral(v.RowsTag))
+		}
 		if v.FieldsTerminatedBy != "" {
 			f.printf(" FIELDS TERMINATED BY %s", f.stringLiteral(v.FieldsTerminatedBy))
 		}
-		if v.LinesTerminatedBy != "" {
+		if v.EnclosedBy != "" {
+			f.printf(" ENCLOSED BY %s", f.stringLiteral(v.EnclosedBy))
+		}
+		if v.EscapedBy != "" {
+			f.printf(" ESCAPED BY %s", f.stringLiteral(v.EscapedBy))
+		}
+		if v.LinesStartingBy != "" {
+			f.printf(" LINES STARTING BY %s", f.stringLiteral(v.LinesStartingBy))
+			if v.LinesTerminatedBy != "" {
+				// 同一个 LINES 子句内 TERMINATED BY 不再重复 LINES。
+				f.printf(" TERMINATED BY %s", f.stringLiteral(v.LinesTerminatedBy))
+			}
+		} else if v.LinesTerminatedBy != "" {
 			f.printf(" LINES TERMINATED BY %s", f.stringLiteral(v.LinesTerminatedBy))
 		}
 		if v.IgnoreLines != nil {
@@ -580,6 +662,10 @@ func (f *formatter) stmt(s ast.Statement) {
 		if len(v.Columns) > 0 {
 			f.raw(" ")
 			f.colsParen(v.Columns)
+		}
+		if len(v.Set) > 0 {
+			f.raw(" SET ")
+			f.assignments(v.Set)
 		}
 	case *ast.CreateTenantStmt:
 		f.raw("CREATE TENANT ")
@@ -754,9 +840,16 @@ func (f *formatter) stmt(s ast.Statement) {
 			f.printf("PURGE INDEX %s ON %s", f.ident(v.Index), f.ident(v.Table))
 		case "TABLE":
 			f.printf("PURGE TABLE %s", f.ident(v.Table))
+		case "BINARY LOGS TO":
+			f.printf("PURGE BINARY LOGS TO %s", f.stringLiteral(v.Value))
+		case "BINARY LOGS BEFORE":
+			f.raw("PURGE BINARY LOGS BEFORE ")
+			f.expr(v.Expr)
 		default:
 			f.printf("PURGE %s", v.Kind)
 		}
+	case *ast.ResetStmt:
+		f.printf("RESET %s", v.Target)
 	case *ast.FlushStmt:
 		f.raw("FLUSH")
 		if v.Local {
@@ -780,6 +873,12 @@ func (f *formatter) stmt(s ast.Statement) {
 		if v.Unique {
 			f.raw("UNIQUE ")
 		}
+		if v.Fulltext {
+			f.raw("FULLTEXT ")
+		}
+		if v.Spatial {
+			f.raw("SPATIAL ")
+		}
 		f.raw("INDEX ")
 		if v.IfNotExists {
 			f.raw("IF NOT EXISTS ")
@@ -797,6 +896,9 @@ func (f *formatter) stmt(s ast.Statement) {
 		}
 		if len(v.WithOpts) > 0 {
 			f.raw(" WITH (" + strings.Join(v.WithOpts, ", ") + ")")
+		}
+		if v.Parser != "" {
+			f.printf(" WITH PARSER %s", v.Parser)
 		}
 		for _, o := range v.Options {
 			f.printf(" %s", o)
@@ -857,7 +959,22 @@ func (f *formatter) stmt(s ast.Statement) {
 			f.stmt(v.Stmt)
 		}
 	case *ast.BeginStmt:
-		f.raw("BEGIN")
+		if !v.Start {
+			f.raw("BEGIN")
+			if v.Work {
+				f.raw(" WORK")
+			}
+			break
+		}
+		f.raw("START TRANSACTION")
+		switch {
+		case v.ReadOnly:
+			f.raw(" READ ONLY")
+		case v.ReadWrite:
+			f.raw(" READ WRITE")
+		case v.ConsistentSnapshot:
+			f.raw(" WITH CONSISTENT SNAPSHOT")
+		}
 	case *ast.CommitStmt:
 		f.raw("COMMIT")
 		if v.Work {
@@ -869,6 +986,12 @@ func (f *formatter) stmt(s ast.Statement) {
 		if v.Release {
 			f.raw(" AND RELEASE")
 		}
+		if v.NoChain {
+			f.raw(" AND NO CHAIN")
+		}
+		if v.NoRelease {
+			f.raw(" AND NO RELEASE")
+		}
 	case *ast.RollbackStmt:
 		f.raw("ROLLBACK")
 		if v.Work {
@@ -879,6 +1002,12 @@ func (f *formatter) stmt(s ast.Statement) {
 		}
 		if v.Release {
 			f.raw(" AND RELEASE")
+		}
+		if v.NoChain {
+			f.raw(" AND NO CHAIN")
+		}
+		if v.NoRelease {
+			f.raw(" AND NO RELEASE")
 		}
 	case *ast.AlterUserStmt:
 		f.raw("ALTER USER ")

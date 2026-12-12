@@ -89,6 +89,12 @@ func newNode(kind string) ast.Node {
 		return &ast.CreateUserStmt{}
 	case "CreateViewStmt":
 		return &ast.CreateViewStmt{}
+	case "CTE":
+		return &ast.CTE{}
+	case "CreateEventStmt":
+		return &ast.CreateEventStmt{}
+	case "CreateTriggerStmt":
+		return &ast.CreateTriggerStmt{}
 	case "DblinkStmt":
 		return &ast.DblinkStmt{}
 	case "DeallocateStmt":
@@ -181,6 +187,8 @@ func newNode(kind string) ast.Node {
 		return &ast.MatchAgainstExpr{}
 	case "MemberOfExpr":
 		return &ast.MemberOfExpr{}
+	case "QuantifiedExpr":
+		return &ast.QuantifiedExpr{}
 	case "MergeStmt":
 		return &ast.MergeStmt{}
 	case "MLogStmt":
@@ -215,6 +223,8 @@ func newNode(kind string) ast.Node {
 		return &ast.PrepareStmt{}
 	case "PurgeStmt":
 		return &ast.PurgeStmt{}
+	case "ResetStmt":
+		return &ast.ResetStmt{}
 	case "RecoverTenantStmt":
 		return &ast.RecoverTenantStmt{}
 	case "ReleaseSavepointStmt":
@@ -243,6 +253,8 @@ func newNode(kind string) ast.Node {
 		return &ast.SelectBody{}
 	case "SelectStmt":
 		return &ast.SelectStmt{}
+	case "WithClause":
+		return &ast.WithClause{}
 	case "SensitiveRuleStmt":
 		return &ast.SensitiveRuleStmt{}
 	case "ServiceStmt":
@@ -271,6 +283,8 @@ func newNode(kind string) ast.Node {
 		return &ast.TableMaintStmt{}
 	case "TableRef":
 		return &ast.TableRef{}
+	case "JsonTableSpec":
+		return &ast.JsonTableSpec{}
 	case "TenantSnapshotStmt":
 		return &ast.TenantSnapshotStmt{}
 	case "TransferPartitionStmt":

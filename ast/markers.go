@@ -40,6 +40,8 @@ func (n *CreateTableStmt) statementNode()         {}
 func (n *CreateTenantStmt) statementNode()        {}
 func (n *CreateUserStmt) statementNode()          {}
 func (n *CreateViewStmt) statementNode()          {}
+func (n *CreateTriggerStmt) statementNode()       {}
+func (n *CreateEventStmt) statementNode()         {}
 func (n *DblinkStmt) statementNode()              {}
 func (n *DeallocateStmt) statementNode()          {}
 func (n *DeleteStmt) statementNode()              {}
@@ -81,6 +83,7 @@ func (n *MergeStmt) statementNode()               {}
 func (n *MLogStmt) statementNode()                {}
 func (n *PrepareStmt) statementNode()             {}
 func (n *PurgeStmt) statementNode()               {}
+func (n *ResetStmt) statementNode()               {}
 func (n *RecoverTenantStmt) statementNode()       {}
 func (n *ReleaseSavepointStmt) statementNode()    {}
 func (n *RenameTableStmt) statementNode()         {}
@@ -131,6 +134,7 @@ func (n *Literal) expressionNode()          {}
 func (n *MatchAgainstExpr) expressionNode() {}
 func (n *MemberOfExpr) expressionNode()     {}
 func (n *ParamMarker) expressionNode()      {}
+func (n *QuantifiedExpr) expressionNode()   {}
 func (n *ParenExpr) expressionNode()        {}
 func (n *StarLiteral) expressionNode()      {}
 func (n *SubqueryExpr) expressionNode()     {}

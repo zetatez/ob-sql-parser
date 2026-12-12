@@ -30,6 +30,13 @@ type ColumnDef struct {
 	ColumnFormat string     // COLUMN_FORMAT DEFAULT|FIXED|DYNAMIC
 	Storage      string     // STORAGE DISK|MEMORY
 	BinaryAttr   bool       // 列 BINARY 属性
+
+	// 批次6：列属性补全。
+	Visible       bool   // 列级 VISIBLE（INVISIBLE 的对照）
+	CheckEnforced string // "", "ENFORCED", "NOT ENFORCED"
+	CheckName     string // CONSTRAINT name CHECK (...)
+	EngineAttr    string // ENGINE_ATTRIBUTE '...'
+	SecondaryAttr string // SECONDARY_ENGINE_ATTRIBUTE '...'
 }
 
 // Nullable is a tri-state column nullability.
@@ -74,6 +81,7 @@ type TableOption struct {
 	Name  string
 	Value string
 	Expr  Expression // 以表达式取值的选项，如 TTL = expr
+	Sep   string     // "=" when the source wrote `NAME=value`, "" for `NAME value`
 }
 
 // CreateTableStmt is CREATE [TEMPORARY] TABLE.
@@ -200,10 +208,14 @@ type DropSequenceStmt struct {
 // CreateViewStmt is CREATE [OR REPLACE] VIEW.
 type CreateViewStmt struct {
 	Base
-	OrReplace bool
-	Name      *Identifier
-	Columns   []*Identifier
-	Select    *SelectStmt
+	OrReplace   bool
+	Algorithm   string // "", "UNDEFINED", "MERGE", "TEMPTABLE"
+	Definer     string // 'u'@'h'
+	Security    string // "", "DEFINER", "INVOKER"
+	Name        *Identifier
+	Columns     []*Identifier
+	Select      *SelectStmt
+	CheckOption string // "", "CASCADED", "LOCAL"
 }
 
 // DropViewStmt is DROP VIEW.
@@ -348,12 +360,18 @@ type CreateTableLikeStmt struct {
 type CreateIndexStmt struct {
 	Base
 	Unique      bool
+	Fulltext    bool
+	Spatial     bool
 	IfNotExists bool
 	Name        *Identifier
 	Table       *Identifier
 	Columns     []IndexCol
 	Method      string   // USING BTREE/HASH
 	Options     []string // GLOBAL/LOCAL/KEY_BLOCK_SIZE/COMMENT/...
+	Parser      string   // WITH PARSER ngram
+	Visibility  string   // "", "VISIBLE", "INVISIBLE"
+	Algorithm   string   // ALGORITHM=INPLACE
+	Lock        string   // LOCK=NONE
 	Partition   *PartitionSpec
 	ColumnGroup string        // WITH COLUMN GROUP (...)
 	Storing     []*Identifier // STORING (b, c)
@@ -431,6 +449,18 @@ const (
 	AlterAlgorithm          AlterActionKind = "ALGORITHM"
 	AlterLock               AlterActionKind = "LOCK"
 	AlterAssignTablespace   AlterActionKind = "TABLESPACE"
+	// 批次3：表选项入口、RENAME AS、分区维护动词、TABLESPACE 运维、ORDER BY、RLS。
+	AlterTableOption       AlterActionKind = "TABLE OPTION"
+	AlterRenameAs          AlterActionKind = "RENAME AS"
+	AlterAnalyzePartition  AlterActionKind = "ANALYZE PARTITION"
+	AlterCheckPartition    AlterActionKind = "CHECK PARTITION"
+	AlterOptimizePartition AlterActionKind = "OPTIMIZE PARTITION"
+	AlterRebuildPartition  AlterActionKind = "REBUILD PARTITION"
+	AlterRepairPartition   AlterActionKind = "REPAIR PARTITION"
+	AlterDiscardTablespace AlterActionKind = "DISCARD TABLESPACE"
+	AlterImportTablespace  AlterActionKind = "IMPORT TABLESPACE"
+	AlterOrderBy           AlterActionKind = "ORDER BY"
+	AlterEnableRLS         AlterActionKind = "ENABLE ROW LEVEL SECURITY"
 )
 
 // AlterAction is one comma-separated action in an ALTER TABLE statement.
@@ -470,6 +500,10 @@ type AlterAction struct {
 	With          *Identifier
 	PartitionName string // MODIFY PARTITION p ADD SUBPARTITION
 	Validation    string // EXCHANGE PARTITION ... [WITH|WITHOUT] VALIDATION
+
+	// 批次3：表选项（ENGINE/ROW_FORMAT/COMMENT/DEFAULT COLLATE ...）与 ORDER BY。
+	TableOption *TableOption
+	OrderBy     []OrderItem
 }
 
 // AlterTableStmt is ALTER TABLE with one or more actions.

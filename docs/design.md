@@ -302,13 +302,12 @@ type Span struct { Start, End Position }
   - 4.0+：`FWithCte`（`WITH … SELECT`）、`FRowWindowFrame`（`ROWS/RANGE` 窗口帧）
     、`FAutoPartition`（`PARTITIONS AUTO`，4.0 即有）
   - 4.1 <= v < 4.3：`FExplainExtended`（`EXPLAIN EXTENDED`）
-  - 4.2+：`FWithWindows`（命名 `WINDOW` 子句）
+  - 4.2+：`FWithWindows`（命名 `WINDOW` 子句）、`FJsonTableFunc`（`JSON_TABLE` 表函数）
   - 4.3+（版本暂估，待官方核对）：`FMaterializedView`（物化视图/MLOG）、
     `FExternalCatalog`、`FExternalLocation`、`FRoutineLoad`、`FCCLRule`、
-    `FTenantSnapshot`、`FCloneTenant`
+    `FTenantSnapshot`、`FCloneTenant`、`FColumnStoreIndex`（`WITH COLUMN GROUP`）
   - 4.4+：`FSensitiveRule`、`FAlterLS`（`ALTER SYSTEM … LS`）
   - 5.0+：`FFlashbackStandbyLog`
-  - 未实现对应语法：`FJsonTableFunc`、`FColumnStoreIndex`
   - 由此 `WithVersion(version.MustParse("4.2.5"))` 可拒绝上述 4.2.5 之后才有的语法，
     达到"4.2.5 精确语法面"的严格适配（特性版本的后续校准只需改 `Since`）。
 - 残留的 shift/reduce 冲突（约 30 处，0 处 reduce/reduce）集中在 `NOT`

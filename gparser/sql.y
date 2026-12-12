@@ -31,6 +31,12 @@ import (
 %token CHARACTER EXTENDED PRETTY FORMAT CASCADE RESTRICT UNSIGNED DEFAULT COMMENT AUTO_INCREMENT CHARSET COLLATE INVISIBLE BINARY CAST
 %token KEY_BLOCK_SIZE BLOCK_SIZE ACTION NOACTION NO ENABLE DISABLE ZEROFILL VISIBLE ACCOUNT RANDOM EACH STORING SRID COLUMN_FORMAT FULLTEXT SPATIAL ALGORITHM FIXED DYNAMIC
 %token COMP_EQ COMP_NE COMP_LT COMP_GT COMP_LE COMP_GE NSEQ SHIFT_LEFT SHIFT_RIGHT ESCAPE ILLEGAL_TOK
+// `:=` is kept distinct from `=` so assignments can be rendered verbatim.
+%token COLONEQ
+// Precedence only to keep the parser's default shift (COLLATE binds tighter
+// than the high-precedence `!`) rather than reducing `! unary` early.
+%left '!'
+%left COLLATE
 %token DIV MOD SOUNDS
 %token ALTER ADD MODIFY CHANGE RENAME COLUMN TO FORCE ROLLUP
 %token LIST HASH MAXVALUE LESS THAN PARTITIONS
@@ -55,6 +61,11 @@ import (
 %token OUTLINE MASTER ROTATE INCLUDING NEW LOG
 %token STANDBY ACTIVATE SWITCHOVER UNTIL UNLIMITED CANCEL SCN RESTORE RECOVER
 %token POINT LS TIME
+// 批次2：例程特征、触发器、事件、视图/索引修饰。
+%token DETERMINISTIC LANGUAGE SECURITY DEFINER INVOKER READS MODIFIES CONTAINS
+%token EVENT SCHEDULE EVERY STARTS ENDS COMPLETION PRESERVE SLAVE PARSER
+%token FOLLOWS PRECEDES
+%token SQL TEMPTABLE UNDEFINED CASCADED
 %token <node> AUDIT NOAUDIT DUMP ENTITY CHUNK SERVICE REMOVE FILES LOCATION URL
 %token ROUTINE STREAM PAUSE RESUME STOP
 %token <node> CONCURRENT_LIMITING_RULE SENSITIVE RULE USING LINK CONNECT HOST PORT CLUSTER
@@ -76,6 +87,17 @@ import (
 %token STATEMENT_ID
 // JSON_VALUE / JSON_QUERY trailing clauses (OB 4.2.5 sql_parser_mysql_mode.y).
 %token EMPTY ERROR
+// ALTER TABLE maintenance verbs (batch 3).
+%token DISCARD IMPORT REBUILD
+// 批次6：TABLESPACE ... STORAGE DISK、多词类型名、列属性、JSON_TABLE。
+%token DISK PRECISION VARYING LONG NATIONAL ASCII UNICODE ENFORCED PATH
+%token ENGINE_ATTRIBUTE SECONDARY_ENGINE_ATTRIBUTE
+// JSON_TABLE(expr, path COLUMNS (...)) 作为表引用（OB 4.2+）。
+%token JSON_TABLE
+// 批次4：量词子查询、IS UNKNOWN/DISTINCT FROM、窗口 GROUPS/EXCLUDE、CAST SIGNED。
+%token ANY SOME UNKNOWN EXCLUDE GROUPS TIES OTHERS INTEGER SIGNED
+// 批次5：LOAD DATA/XML 尾子句、RESET、WITH CONSISTENT SNAPSHOT、SET 值形态。
+%token ENCLOSED ESCAPED STARTING OPTIONALLY XML RESET CONSISTENT OFF
 
 %type <node> stmt stmt_inner inner_stmt
 %type <node> call_stmt do_stmt proc_params proc_param_list proc_param proc_body opt_proc_mode
@@ -91,6 +113,11 @@ import (
 %type <node> where_opt group_opt group_list group_item opt_rollup having_opt opt_qualify window_opt window_list named_window for_opt
 %type <node> grouping_expr grouping_sets grouping_set opt_match_modifier
 %type <node> expr or_expr xor_expr and_expr not_expr bool_pri predicate bit_expr
+%type <node> quantifier quant_select opt_union_quant window_exclude_opt
+%type <node> opt_check_enforced json_table_spec json_table_col_list json_table_col json_table_on_list json_table_on_opt
+%type <node> load_charset_opt xml_rows_opt load_set_opt load_field_item_list load_field_item load_line_item_list load_line_item
+%type <node> set_keyword_value opt_names_collate
+%type <node> opt_into_vars
 %type <node> bit_or bit_and shift_expr additive multiplicative power unary json_expr simple_expr
 %type <node> expr_list in_expr comp_op
 %type <node> column_ref func_call call_args over_opt window_spec window_part_opt window_order_opt window_frame_opt frame_extent frame_bound
@@ -101,8 +128,9 @@ import (
 %type <node> update_stmt delete_stmt delete_mods using_opt table_ref_list
 %type <node> create_stmt create_table_tail create_def_list create_def column_def column_attrs_opt column_attr
 %type <node> opt_stored opt_as_select sequence_options sequence_option
+%type <node> proc_features proc_feature create_opts create_opt event_schedule opt_event_completion opt_event_status opt_event_comment opt_schedule_starts opt_schedule_ends opt_check_option trigger_time trigger_event trigger_body event_body opt_trigger_order index_kind
 %type <node> table_constraint constraint_body table_options_opt create_table_options table_option table_option_value
-%type <node> opt_if_not_exists opt_if_exists opt_unique index_col_list index_col db_opts_opt db_opt opt_into
+%type <node> opt_if_not_exists opt_if_exists index_col_list index_col db_opts_opt db_opt opt_into
 %type <node> drop_stmt opt_on_table table_name_list truncate_stmt opt_table_kw
 %type <node> alter_stmt alter_action_list alter_action opt_column
 %type <node> column_def_list opt_col_position opt_convert_collate part_name_or_all opt_exchange_validation create_view_stmt drop_view_stmt
@@ -240,6 +268,32 @@ stmt_inner:
 	| call_stmt
 	| do_stmt
 	| describe_stmt
+	// TABLE t 与顶层 VALUES 归一为等价 SELECT：前者是 `SELECT * FROM t`，
+	// 后者是各行以 UNION ALL 连接的投影，语义等价且可稳定往返。
+	| TABLE table_name
+	{
+		$$ = &ast.SelectStmt{Bodies: []*ast.SelectBody{{
+			Items: []ast.ColumnItem{{Expr: &ast.StarLiteral{}}},
+			From:  []*ast.TableRef{{RefKind: ast.RefTable, Name: asIdent($2)}},
+		}}}
+	}
+	| VALUES row_list
+	{
+		rows := asRows($2)
+		sel := &ast.SelectStmt{}
+		for i, r := range rows {
+			items := make([]ast.ColumnItem, 0, len(r))
+			for _, e := range r {
+				items = append(items, ast.ColumnItem{Expr: e})
+			}
+			b := &ast.SelectBody{Items: items}
+			sel.Bodies = append(sel.Bodies, b)
+			if i > 0 {
+				sel.SetOps = append(sel.SetOps, &ast.SetOp{Op: "UNION", All: true, Right: b})
+			}
+		}
+		$$ = sel
+	}
 
 /* ---------------- SELECT ---------------- */
 
@@ -248,6 +302,7 @@ select_stmt:
 	{
 		sel := asSelect($2)
 		if sel != nil {
+			sel.With = asWith($1)
 			sel.OrderBy = asOrderList($3)
 			sel.Limit = asLimit($4)
 			if $5 != nil {
@@ -317,25 +372,34 @@ opt_with:
 	| WITH opt_recursive cte_list
 	{
 		gateWith(yylex)
-		$$ = nil
+		$$ = &ast.WithClause{Recursive: asBool($2), CTEs: asCTEs($3)}
 	}
 
 opt_recursive:
 	/*empty*/
 	{
-		$$ = nil
+		$$ = false
 	}
 	| RECURSIVE
 	{
-		$$ = nil
+		$$ = true
 	}
 
 cte_list:
 	cte
+	{
+		$$ = []*ast.CTE{$1.(*ast.CTE)}
+	}
 	| cte_list ',' cte
+	{
+		$$ = append(asCTEs($1), $3.(*ast.CTE))
+	}
 
 cte:
 	NAME_OB cte_cols_opt AS '(' select_stmt ')'
+	{
+		$$ = &ast.CTE{Name: asIdent($1), Columns: asIdentList($2), Select: asSelect($5)}
+	}
 
 cte_cols_opt:
 	/*empty*/
@@ -344,7 +408,7 @@ cte_cols_opt:
 	}
 	| '(' ident_list ')'
 	{
-		$$ = nil
+		$$ = $2
 	}
 
 select_no_parens:
@@ -363,9 +427,14 @@ select_no_parens:
 	}
 
 set_op:
-	UNION opt_all
+	UNION opt_union_quant
 	{
-		$$ = setOp{op: "UNION", all: asBool($2)}
+		q := asStr($2)
+		if q == "DISTINCT" {
+			$$ = setOp{op: "UNION DISTINCT"}
+		} else {
+			$$ = setOp{op: "UNION", all: q == "ALL"}
+		}
 	}
 	| EXCEPT opt_all
 	{
@@ -378,6 +447,22 @@ set_op:
 	| MINUS
 	{
 		$$ = setOp{op: "MINUS"}
+	}
+
+// opt_union_quant 是 UNION 之后可选的 ALL / DISTINCT。
+// 两者共用一条规则，避免 UNION opt_all | UNION opt_distinct 的空产生式冲突。
+opt_union_quant:
+	/*empty*/
+	{
+		$$ = ""
+	}
+	| ALL
+	{
+		$$ = "ALL"
+	}
+	| DISTINCT
+	{
+		$$ = "DISTINCT"
 	}
 
 opt_all:
@@ -394,27 +479,39 @@ select_rhs:
 	simple_select
 
 simple_select:
-	SELECT distinct_opt select_list from_opt where_opt group_opt having_opt opt_qualify window_opt for_opt opt_procedure_analyse
+	SELECT distinct_opt select_list opt_into_vars from_opt where_opt group_opt having_opt opt_qualify window_opt for_opt opt_procedure_analyse
 	{
 		b := &ast.SelectBody{Distinct: asBool($2), Items: asItems($3)}
 		if $4 != nil {
-			b.From = asTableRefList($4)
+			b.From = asTableRefList($5)
 		}
-		b.Where = asExpr($5)
-		g := asGroupOpt($6)
+		b.IntoVars = asVariableList($4)
+		b.Where = asExpr($6)
+		g := asGroupOpt($7)
 		b.GroupBy = g.exprs
 		b.Rollup = g.rollup
-		b.Having = asExpr($7)
-		b.Qualify = asExpr($8)
-		b.NamedWindow = asNamedWindows($9)
-		lo := asLockOpt($10)
+		b.Having = asExpr($8)
+		b.Qualify = asExpr($9)
+		b.NamedWindow = asNamedWindows($10)
+		lo := asLockOpt($11)
 		b.ForUpdate = lo.update
 		b.LockWait = lo.wait
 		b.InShareMode = lo.share
-		pa := $11.(procAnalyse)
+		pa := $12.(procAnalyse)
 		b.HasProcAnalyse = pa.has
 		b.ProcAnalyse = pa.args
 		$$ = b
+	}
+
+// opt_into_vars 是 MySQL 的 SELECT ... INTO @a, @b（可出现在 FROM 之前）。
+opt_into_vars:
+	/*empty*/
+	{
+		$$ = []*ast.Variable(nil)
+	}
+	| INTO into_var_list
+	{
+		$$ = $2
 	}
 
 opt_procedure_analyse:
@@ -580,6 +677,19 @@ table_primary:
 		r.IndexHints = asIndexHints($5)
 		$$ = r
 	}
+	| ONLY table_name opt_partition_clause opt_subpartition_clause alias_opt opt_index_hint_list
+	{
+		// `FROM ONLY t` reads one replica without failover; keep the modifier.
+		r := &ast.TableRef{RefKind: ast.RefTable, Name: asIdent($2), Only: true}
+		r.Partitions = asStringList($3)
+		r.SubParts = asStringList($4)
+		if $5 != nil {
+			r.Alias = asStr($5)
+			r.HasAlias = true
+		}
+		r.IndexHints = asIndexHints($6)
+		$$ = r
+	}
 	| '(' select_stmt ')' alias_opt
 	{
 		r := &ast.TableRef{RefKind: ast.RefSubquery, Subquery: asSelect($2)}
@@ -597,6 +707,88 @@ table_primary:
 			r.HasAlias = true
 		}
 		$$ = r
+	}
+	| '(' table_ref ')' alias_opt
+	{
+		// `FROM (t1 JOIN t2 ON ...)`: the parentheses only group the join, so
+		// the AST keeps the inner join unchanged (rendered without the parens,
+		// which stays semantically identical and round-trips).
+		r := asTableRef($2)
+		if $4 != nil && r != nil {
+			r.Alias = asStr($4)
+			r.HasAlias = true
+		}
+		$$ = r
+	}
+	| JSON_TABLE '(' expr ',' STRING_VALUE json_table_spec ')' alias_opt
+	{
+		gateFeat(yylex, feature.FJsonTableFunc, "JSON_TABLE requires OceanBase 4.2+")
+
+		jt := $6.(*ast.JsonTableSpec)
+		jt.Expr = asExpr($3)
+		jt.Path = asLitValue($5)
+		r := &ast.TableRef{RefKind: ast.RefJsonTable, JsonTable: jt}
+		if $8 != nil {
+			r.Alias = asStr($8)
+			r.HasAlias = true
+		}
+		$$ = r
+	}
+
+// json_table_spec 是 JSON_TABLE(...) 的 COLUMNS (...) 子句。
+json_table_spec:
+	COLUMNS '(' json_table_col_list ')'
+	{
+		$$ = &ast.JsonTableSpec{Columns: asJsonTableCols($3)}
+	}
+
+json_table_col_list:
+	json_table_col
+	{
+		$$ = []ast.JsonTableCol{$1.(ast.JsonTableCol)}
+	}
+	| json_table_col_list ',' json_table_col
+	{
+		$$ = append(asJsonTableCols($1), $3.(ast.JsonTableCol))
+	}
+
+json_table_col:
+	NAME_OB data_type PATH STRING_VALUE json_table_on_list
+	{
+		d := asDType($2)
+		on := $5.(jsonTableOn)
+		$$ = ast.JsonTableCol{Name: asIdentName($1), Type: d.name, Path: asLitValue($4),
+			OnEmpty: on.empty, OnError: on.err}
+	}
+
+// json_table_on_list 收 ON EMPTY / ON ERROR 的任意顺序与任意个数，
+// 避免两条相邻可选子句互相吸收同一个 token 造成 reduce/reduce。
+json_table_on_list:
+	/*empty*/
+	{
+		$$ = jsonTableOn{}
+	}
+	| json_table_on_list json_table_on_opt
+	{
+		prev := $1.(jsonTableOn)
+		cur := $2.(jsonTableOn)
+		if cur.empty != "" {
+			prev.empty = cur.empty
+		}
+		if cur.err != "" {
+			prev.err = cur.err
+		}
+		$$ = prev
+	}
+
+json_table_on_opt:
+	json_behavior ON EMPTY
+	{
+		$$ = jsonTableOn{empty: jsonBehaviorText(asJsonBehavior($1))}
+	}
+	| json_behavior ON ERROR
+	{
+		$$ = jsonTableOn{err: jsonBehaviorText(asJsonBehavior($1))}
 	}
 
 table_name:
@@ -848,6 +1040,18 @@ for_opt:
 	{
 		$$ = lockOpt{update: true, wait: "SKIP LOCKED"}
 	}
+	| FOR UPDATE OF name_list
+	{
+		$$ = lockOpt{update: true, wait: "OF " + strings.Join(asStringList($4), ", ")}
+	}
+	| FOR UPDATE OF name_list NOWAIT
+	{
+		$$ = lockOpt{update: true, wait: "OF " + strings.Join(asStringList($4), ", ") + " NOWAIT"}
+	}
+	| FOR UPDATE OF name_list SKIP LOCKED
+	{
+		$$ = lockOpt{update: true, wait: "OF " + strings.Join(asStringList($4), ", ") + " SKIP LOCKED"}
+	}
 	| FOR SHARE
 	{
 		$$ = lockOpt{share: true, wait: "SHARE"}
@@ -1003,6 +1207,46 @@ bool_pri:
 	| bool_pri IS NOT BOOL_VALUE
 	{
 		$$ = &ast.IsExpr{Expr: asExpr($1), Not: true, Truth: asLitValue($4)}
+	}
+	| bool_pri IS UNKNOWN
+	{
+		$$ = &ast.IsExpr{Expr: asExpr($1), Truth: "unknown"}
+	}
+	| bool_pri IS NOT UNKNOWN
+	{
+		$$ = &ast.IsExpr{Expr: asExpr($1), Not: true, Truth: "unknown"}
+	}
+	| bool_pri IS DISTINCT FROM predicate
+	{
+		$$ = bin("IS DISTINCT FROM", asExpr($1), asExpr($5))
+	}
+	| bool_pri IS NOT DISTINCT FROM predicate
+	{
+		$$ = bin("IS NOT DISTINCT FROM", asExpr($1), asExpr($6))
+	}
+	| bool_pri comp_op quantifier quant_select
+	{
+		$$ = &ast.QuantifiedExpr{Expr: asExpr($1), Op: asStr($2), Quantifier: asStr($3), Query: asSelect($4)}
+	}
+
+quantifier:
+	ANY
+	{
+		$$ = "ANY"
+	}
+	| SOME
+	{
+		$$ = "SOME"
+	}
+	| ALL
+	{
+		$$ = "ALL"
+	}
+
+quant_select:
+	'(' select_stmt ')'
+	{
+		$$ = asSelect($2)
 	}
 
 predicate:
@@ -1197,6 +1441,16 @@ unary:
 	{
 		$$ = un("~", asExpr($2))
 	}
+	| BINARY simple_expr
+	{
+		// `BINARY 'a'` forces a byte-wise comparison over a primary expression,
+		// which keeps `BINARY x COLLATE y` grouping unchanged and adds no conflict.
+		$$ = un("BINARY", asExpr($2))
+	}
+	| '!' unary
+	{
+		$$ = un("!", asExpr($2))
+	}
 
 json_expr:
 	simple_expr
@@ -1228,6 +1482,16 @@ simple_expr:
 	| ROW '(' expr_list ')'
 	{
 		$$ = &ast.FuncCall{Name: "ROW", Args: asExprList($3)}
+	}
+	| DEFAULT '(' column_ref ')'
+	{
+		// DEFAULT(col) reads the column's default value (MySQL 8.0.13+).
+		$$ = &ast.FuncCall{Name: "default", Args: []ast.Expression{asExpr($3)}}
+	}
+	| DEFAULT
+	{
+		// Bare DEFAULT is the `VALUES (DEFAULT)` placeholder.
+		$$ = &ast.Literal{LitType: ast.LitNull, Value: "DEFAULT", Text: "DEFAULT"}
 	}
 	| MATCH '(' ident_list ')' AGAINST '(' bit_expr opt_match_modifier ')'
 	{
@@ -1442,6 +1706,7 @@ window_spec:
 		ws.Frame = fs.frame
 		ws.FrameStart = fs.start
 		ws.FrameEnd = fs.end
+		ws.Exclude = fs.exclude
 		$$ = ws
 	}
 
@@ -1470,19 +1735,52 @@ window_frame_opt:
 	{
 		$$ = frameSpec{}
 	}
-	| ROWS frame_extent
+	| ROWS frame_extent window_exclude_opt
 	{
 		gateFeat(yylex, feature.FRowWindowFrame, "window frame (ROWS) requires OceanBase 4.0+")
 		fs := $2.(frameSpec)
 		fs.frame = "ROWS"
+		fs.exclude = asStr($3)
 		$$ = fs
 	}
-	| RANGE frame_extent
+	| RANGE frame_extent window_exclude_opt
 	{
 		gateFeat(yylex, feature.FRowWindowFrame, "window frame (RANGE) requires OceanBase 4.0+")
 		fs := $2.(frameSpec)
 		fs.frame = "RANGE"
+		fs.exclude = asStr($3)
 		$$ = fs
+	}
+	| GROUPS frame_extent window_exclude_opt
+	{
+		gateFeat(yylex, feature.FRowWindowFrame, "window frame (GROUPS) requires OceanBase 4.0+")
+		fs := $2.(frameSpec)
+		fs.frame = "GROUPS"
+		fs.exclude = asStr($3)
+		$$ = fs
+	}
+
+// window_exclude_opt 渲染 EXCLUDE CURRENT ROW|GROUP|TIES|NO OTHERS。
+window_exclude_opt:
+	/*empty*/
+	{
+		$$ = ""
+	}
+	| EXCLUDE CURRENT ROW
+	{
+		$$ = "EXCLUDE CURRENT ROW"
+	}
+	| EXCLUDE GROUP
+	{
+		$$ = "EXCLUDE GROUP"
+	}
+	| EXCLUDE TIES
+	{
+		$$ = "EXCLUDE TIES"
+	}
+	| EXCLUDE NO OTHERS
+	{
+		$$ = "EXCLUDE NO OTHERS"
 	}
 
 frame_extent:
@@ -1560,6 +1858,23 @@ cast_expr:
 		}
 		$$ = &ast.CastExpr{Expr: asExpr($3), TypeName: name, TypeArgs: d.args}
 	}
+	| CAST '(' expr AS SIGNED INTEGER ')'
+	{
+		$$ = &ast.CastExpr{Expr: asExpr($3), TypeName: "SIGNED INTEGER"}
+	}
+	| CAST '(' expr AS SIGNED ')'
+	{
+		$$ = &ast.CastExpr{Expr: asExpr($3), TypeName: "SIGNED"}
+	}
+	| CAST '(' expr AS data_type CHARSET NAME_OB ')'
+	{
+		d := asDType($5)
+		$$ = &ast.CastExpr{Expr: asExpr($3), TypeName: d.name, TypeArgs: d.args, Charset: asIdentName($7)}
+	}
+	| CONVERT '(' expr USING NAME_OB ')'
+	{
+		$$ = &ast.CastExpr{Expr: asExpr($3), TypeName: asIdentName($5), IsConvert: true, ConvertUsing: true}
+	}
 
 interval_expr:
 	INTERVAL expr date_unit
@@ -1624,6 +1939,28 @@ data_type:
 	| BINARY type_args_opt unsigned_opt
 	{
 		$$ = dtype{name: "BINARY", args: asExprList($2), unsigned: asBool($3)}
+	}
+	// 多词类型名：DOUBLE PRECISION、CHARACTER VARYING(n)、NATIONAL CHAR/VARCHAR(n)、LONG VARCHAR/VARBINARY(n)。
+	| NAME_OB PRECISION type_args_opt unsigned_opt
+	{
+		$$ = dtype{name: strings.ToUpper(asIdentName($1)) + " PRECISION", args: asExprList($3), unsigned: asBool($4)}
+	}
+	| CHARACTER VARYING type_args_opt unsigned_opt
+	{
+		$$ = dtype{name: "VARCHAR", args: asExprList($3), unsigned: asBool($4)}
+	}
+	| NAME_OB VARYING type_args_opt unsigned_opt
+	{
+		$$ = dtype{name: "VARCHAR", args: asExprList($3), unsigned: asBool($4)}
+	}
+	// NATIONAL CHAR/VARCHAR 与 NCHAR/NVARCHAR 等价；LONG VARCHAR/VARBINARY 保留两词。
+	| NATIONAL NAME_OB type_args_opt unsigned_opt
+	{
+		$$ = dtype{name: "N" + strings.ToUpper(asIdentName($2)), args: asExprList($3), unsigned: asBool($4)}
+	}
+	| LONG NAME_OB type_args_opt unsigned_opt
+	{
+		$$ = dtype{name: "LONG " + strings.ToUpper(asIdentName($2)), args: asExprList($3), unsigned: asBool($4)}
 	}
 
 type_args_opt:
@@ -1755,6 +2092,11 @@ row:
 	{
 		$$ = $2
 	}
+	| ROW '(' expr_list ')'
+	{
+		// VALUES ROW(1, 2) 的行构造写法。
+		$$ = $3
+	}
 
 on_dup_opt:
 	/*empty*/
@@ -1780,6 +2122,10 @@ assignment:
 	column_ref COMP_EQ expr
 	{
 		$$ = ast.Assignment{Column: asIdent($1), Expr: asExpr($3)}
+	}
+	| column_ref COLONEQ expr
+	{
+		$$ = ast.Assignment{Column: asIdent($1), Expr: asExpr($3), Op: ":="}
 	}
 
 returning_opt:
@@ -1936,14 +2282,18 @@ create_stmt:
 			$$ = &ast.CreateTableStmt{Temp: true, IfNotExists: asBool($4), Table: asIdent($5), Columns: body.defs.cols, Constraints: body.defs.cons, Options: body.opts, Partition: body.part, ColumnGroup: body.colGroup, Select: body.sel}
 		}
 	}
-	| CREATE opt_unique INDEX opt_if_not_exists table_name opt_index_using ON table_name '(' index_col_list ')' opt_index_tail opt_partition
+	| CREATE index_kind INDEX opt_if_not_exists table_name opt_index_using ON table_name '(' index_col_list ')' opt_index_tail opt_partition
 	{
-		ci := &ast.CreateIndexStmt{Unique: asBool($2), IfNotExists: asBool($4), Name: asIdent($5), Method: asStr($6), Table: asIdent($8), Columns: asIndexCols($10), Partition: asPartitionSpec($13)}
+		k := $2.(indexKind)
+		ci := &ast.CreateIndexStmt{Unique: k.unique, Fulltext: k.fulltext, Spatial: k.spatial,
+			IfNotExists: asBool($4), Name: asIdent($5), Method: asStr($6), Table: asIdent($8),
+			Columns: asIndexCols($10), Partition: asPartitionSpec($13)}
 		t := $12.(withTail)
 		ci.Options = t.options
 		ci.WithOpts = t.opts
 		ci.ColumnGroup = t.colgroup
 		ci.Storing = t.storing
+		ci.Parser = t.parser
 		$$ = ci
 	}
 	| CREATE DATABASE opt_if_not_exists NAME_OB db_opts_opt
@@ -2042,15 +2392,29 @@ create_stmt:
 
 		$$ = &ast.CatalogStmt{Action: "CREATE", IfNotExists: asBool($4), Name: asIdentName($5), Options: asOptions($8)}
 	}
-	| CREATE opt_or_replace PROCEDURE NAME_OB proc_params proc_body
+	| CREATE opt_or_replace create_opts PROCEDURE NAME_OB proc_params proc_features proc_body
 	{
-		$$ = &ast.StoredProcStmt{OrReplace: asBool($2), Name: asIdentName($4), Parameters: asProcParams($5), Body: asPLBlock($6)}
+		$$ = &ast.StoredProcStmt{OrReplace: asBool($2), Definer: asCreateOpts($3).definer, Name: asIdentName($5), Parameters: asProcParams($6),
+			Features: asRoutineFeatures($7), Body: asPLBlock($8)}
 	}
-	| CREATE opt_or_replace FUNCTION NAME_OB proc_params RETURNS data_type proc_body
+	| CREATE opt_or_replace create_opts FUNCTION NAME_OB proc_params RETURNS data_type proc_features proc_body
 	{
-		d := asDType($7)
-		$$ = &ast.StoredProcStmt{Function: true, OrReplace: asBool($2), Name: asIdentName($4), Parameters: asProcParams($5),
-			Returns: d.name, ReturnsArgs: d.args, Body: asPLBlock($8)}
+		d := asDType($8)
+		$$ = &ast.StoredProcStmt{Function: true, OrReplace: asBool($2), Definer: asCreateOpts($3).definer, Name: asIdentName($5), Parameters: asProcParams($6),
+			Returns: d.name, ReturnsArgs: d.args, Features: asRoutineFeatures($9), Body: asPLBlock($10)}
+	}
+	| CREATE opt_or_replace create_opts TRIGGER NAME_OB trigger_time trigger_event ON table_name FOR EACH ROW opt_trigger_order trigger_body
+	{
+		t := ast.CreateTriggerStmt{Definer: asCreateOpts($3).definer, Name: asIdent($5), Time: asStr($6), Event: asStr($7),
+			Table: asIdent($9), Body: asNode($14)}
+		o := $13.(triggerOrder)
+		t.Order, t.OrderRef = o.kind, o.ref
+		$$ = &t
+	}
+	| CREATE opt_or_replace create_opts EVENT opt_if_not_exists NAME_OB event_schedule opt_event_completion opt_event_status opt_event_comment DO event_body
+	{
+		$$ = &ast.CreateEventStmt{Definer: asCreateOpts($3).definer, IfNotExists: asBool($5), Name: asIdent($6), Schedule: asStr($7),
+			Completion: asStr($8), Status: asStr($9), Comment: asStr($10), Body: asNode($12)}
 	}
 	| CREATE ROUTINE LOAD NAME_OB ON table_name opt_load_properties FROM STREAM '(' opt_job_properties ')'
 	{
@@ -2185,11 +2549,11 @@ opt_or_replace:
 opt_equal:
 	/*empty*/
 	{
-		$$ = nil
+		$$ = false
 	}
 	| COMP_EQ
 	{
-		$$ = nil
+		$$ = true
 	}
 
 opt_log_restore_source:
@@ -2370,6 +2734,20 @@ create_user_spec:
 		}
 		$$ = us
 	}
+	// 裸账号 u@localhost：`@localhost` 被词法扫成 USER_VARIABLE，取其名字当 host，
+	// 与 GRANT/REVOKE 的 user_spec 写法一致；`@user_var` 在 SET/SELECT 中不受影响。
+	| user_name USER_VARIABLE opt_identified
+	{
+		v := $2.(*ast.Variable)
+		us := ast.UserSpec{Name: asStr($1), Host: v.Name, HasHost: true}
+		if $3 != nil {
+			ia := $3.(identAuth)
+			us.Password = ia.pwd
+			us.HasPassword = ia.pwd != ""
+			us.Plugin = ia.plugin
+		}
+		$$ = us
+	}
 
 opt_identified:
 	/*empty*/
@@ -2485,14 +2863,22 @@ sequence_option:
 		$$ = seqOpts{order: "NOORDER"}
 	}
 
-opt_unique:
+index_kind:
 	/*empty*/
 	{
-		$$ = false
+		$$ = indexKind{}
 	}
 	| UNIQUE
 	{
-		$$ = true
+		$$ = indexKind{unique: true}
+	}
+	| FULLTEXT
+	{
+		$$ = indexKind{fulltext: true}
+	}
+	| SPATIAL
+	{
+		$$ = indexKind{spatial: true}
 	}
 
 create_table_tail:
@@ -2520,6 +2906,7 @@ opt_table_colgroup:
 	}
 	| WITH COLUMN GROUP '(' column_group_elements ')'
 	{
+		gateFeat(yylex, feature.FColumnStoreIndex, "WITH COLUMN GROUP requires OceanBase 4.3+")
 		$$ = "WITH COLUMN GROUP (" + asStr($5) + ")"
 	}
 
@@ -2919,10 +3306,6 @@ column_attr:
 		ra := $4.(*refActions)
 		$$ = &colAttrs{ref: fkRef{table: asIdent($2), cols: asIdentList($3), onDelete: ra.onDelete, onUpdate: ra.onUpdate}, hasRef: true}
 	}
-	| CHECK '(' expr ')'
-	{
-		$$ = &colAttrs{check: asExpr($3)}
-	}
 	| SRID INTNUM
 	{
 		$$ = &colAttrs{srid: asLitValue($2)}
@@ -2958,6 +3341,55 @@ column_attr:
 	| AS '(' expr ')' opt_stored
 	{
 		$$ = &colAttrs{generated: asExpr($3), genStored: asBool($5), hasGenerated: true}
+	}
+	// 批次6：列属性补全。
+	| VISIBLE
+	{
+		$$ = &colAttrs{visible: true}
+	}
+	| KEY
+	{
+		// 列级 KEY 是 PRIMARY KEY 的同义写法（MySQL 手册）。
+		$$ = &colAttrs{primaryKey: true}
+	}
+	| CONSTRAINT NAME_OB CHECK '(' expr ')' opt_check_enforced
+	{
+		$$ = &colAttrs{checkName: asIdentName($2), check: asExpr($5), checkEnforced: asStr($7)}
+	}
+	| CHECK '(' expr ')' opt_check_enforced
+	{
+		$$ = &colAttrs{check: asExpr($3), checkEnforced: asStr($5)}
+	}
+	| ENGINE_ATTRIBUTE opt_equal STRING_VALUE
+	{
+		$$ = &colAttrs{engineAttr: asLitValue($3)}
+	}
+	| SECONDARY_ENGINE_ATTRIBUTE opt_equal STRING_VALUE
+	{
+		$$ = &colAttrs{secondaryAttr: asLitValue($3)}
+	}
+	| ASCII
+	{
+		$$ = &colAttrs{charset: "latin1"}
+	}
+	| UNICODE
+	{
+		$$ = &colAttrs{charset: "ucs2"}
+	}
+
+// opt_check_enforced 是 CHECK 约束尾部的 [NOT] ENFORCED。
+opt_check_enforced:
+	/*empty*/
+	{
+		$$ = ""
+	}
+	| ENFORCED
+	{
+		$$ = "ENFORCED"
+	}
+	| NOT ENFORCED
+	{
+		$$ = "NOT ENFORCED"
 	}
 
 opt_stored:
@@ -3189,93 +3621,77 @@ create_table_options:
 	}
 
 table_option:
-	NAME_OB COMP_EQ table_option_value
+	NAME_OB opt_equal table_option_value
 	{
-		$$ = ast.TableOption{Name: strings.ToLower(asIdentName($1)), Value: asStr($3)}
+		$$ = ast.TableOption{Name: strings.ToLower(asIdentName($1)), Value: asStr($3), Sep: eqSep($2)}
 	}
-	| DEFAULT NAME_OB COMP_EQ table_option_value
+	| DEFAULT NAME_OB opt_equal table_option_value
 	{
-		$$ = ast.TableOption{Name: "default " + strings.ToLower(asIdentName($2)), Value: asStr($4)}
+		$$ = ast.TableOption{Name: "default " + strings.ToLower(asIdentName($2)), Value: asStr($4), Sep: eqSep($3)}
 	}
-	| DEFAULT CHARSET COMP_EQ table_option_value
+	| DEFAULT CHARSET opt_equal table_option_value
 	{
-		$$ = ast.TableOption{Name: "default charset", Value: asStr($4)}
+		$$ = ast.TableOption{Name: "default charset", Value: asStr($4), Sep: eqSep($3)}
 	}
-	| DEFAULT CHARACTER SET COMP_EQ table_option_value
+	| DEFAULT CHARACTER SET opt_equal table_option_value
 	{
-		$$ = ast.TableOption{Name: "default character set", Value: asStr($5)}
+		$$ = ast.TableOption{Name: "default character set", Value: asStr($5), Sep: eqSep($4)}
 	}
-	| DEFAULT COLLATE COMP_EQ table_option_value
+	| DEFAULT COLLATE opt_equal table_option_value
 	{
-		$$ = ast.TableOption{Name: "default collate", Value: asStr($4)}
+		$$ = ast.TableOption{Name: "default collate", Value: asStr($4), Sep: eqSep($3)}
 	}
-	| CHARSET COMP_EQ table_option_value
+	| CHARSET opt_equal table_option_value
 	{
-		$$ = ast.TableOption{Name: "charset", Value: asStr($3)}
+		$$ = ast.TableOption{Name: "charset", Value: asStr($3), Sep: eqSep($2)}
 	}
-	| CHARACTER SET COMP_EQ table_option_value
+	| CHARACTER SET opt_equal table_option_value
 	{
-		$$ = ast.TableOption{Name: "character set", Value: asStr($4)}
+		$$ = ast.TableOption{Name: "character set", Value: asStr($4), Sep: eqSep($3)}
 	}
-	| COLLATE COMP_EQ table_option_value
+	| COLLATE opt_equal table_option_value
 	{
-		$$ = ast.TableOption{Name: "collate", Value: asStr($3)}
+		$$ = ast.TableOption{Name: "collate", Value: asStr($3), Sep: eqSep($2)}
 	}
-	| AUTO_INCREMENT COMP_EQ table_option_value
+	| AUTO_INCREMENT opt_equal table_option_value
 	{
-		$$ = ast.TableOption{Name: "auto_increment", Value: asStr($3)}
+		$$ = ast.TableOption{Name: "auto_increment", Value: asStr($3), Sep: eqSep($2)}
 	}
-	| COMMENT COMP_EQ table_option_value
+	| COMMENT opt_equal table_option_value
 	{
-		$$ = ast.TableOption{Name: "comment", Value: asStr($3)}
+		$$ = ast.TableOption{Name: "comment", Value: asStr($3), Sep: eqSep($2)}
 	}
-	| TABLEGROUP COMP_EQ table_option_value
+	| TABLEGROUP opt_equal table_option_value
 	{
-		$$ = ast.TableOption{Name: "tablegroup", Value: asStr($3)}
+		$$ = ast.TableOption{Name: "tablegroup", Value: asStr($3), Sep: eqSep($2)}
 	}
-	| TABLEGROUP table_option_value
+	| BLOCK_SIZE opt_equal table_option_value
 	{
-		$$ = ast.TableOption{Name: "tablegroup", Value: asStr($2)}
+		$$ = ast.TableOption{Name: "block_size", Value: asStr($3), Sep: eqSep($2)}
 	}
-	| BLOCK_SIZE COMP_EQ table_option_value
+	| TABLESPACE opt_equal NAME_OB
 	{
-		$$ = ast.TableOption{Name: "block_size", Value: asStr($3)}
+		$$ = ast.TableOption{Name: "tablespace", Value: asIdentName($3), Sep: eqSep($2)}
 	}
-	| COMMENT STRING_VALUE
+	| TABLESPACE opt_equal NAME_OB STORAGE DISK
 	{
-		$$ = ast.TableOption{Name: "comment", Value: litText($2)}
+		$$ = ast.TableOption{Name: "tablespace storage", Value: asIdentName($3), Sep: eqSep($2)}
 	}
-	| TABLESPACE NAME_OB
+	| TRANSFER opt_equal table_option_value
 	{
-		$$ = ast.TableOption{Name: "tablespace", Value: asIdentName($2)}
+		$$ = ast.TableOption{Name: "transfer", Value: asStr($3), Sep: eqSep($2)}
 	}
-	| TABLESPACE COMP_EQ NAME_OB
+	| DATA DIRECTORY opt_equal table_option_value
 	{
-		$$ = ast.TableOption{Name: "tablespace", Value: asIdentName($3)}
+		$$ = ast.TableOption{Name: "data directory", Value: asStr($4), Sep: eqSep($3)}
 	}
-	| TRANSFER COMP_EQ table_option_value
+	| INDEX DIRECTORY opt_equal table_option_value
 	{
-		$$ = ast.TableOption{Name: "transfer", Value: asStr($3)}
+		$$ = ast.TableOption{Name: "index directory", Value: asStr($4), Sep: eqSep($3)}
 	}
-	| DATA DIRECTORY COMP_EQ table_option_value
+	| TTL opt_equal expr
 	{
-		$$ = ast.TableOption{Name: "data directory", Value: asStr($4)}
-	}
-	| DATA DIRECTORY table_option_value
-	{
-		$$ = ast.TableOption{Name: "data directory", Value: asStr($3)}
-	}
-	| INDEX DIRECTORY COMP_EQ table_option_value
-	{
-		$$ = ast.TableOption{Name: "index directory", Value: asStr($4)}
-	}
-	| INDEX DIRECTORY table_option_value
-	{
-		$$ = ast.TableOption{Name: "index directory", Value: asStr($3)}
-	}
-	| TTL COMP_EQ expr
-	{
-		$$ = ast.TableOption{Name: "ttl", Expr: asExpr($3)}
+		$$ = ast.TableOption{Name: "ttl", Expr: asExpr($3), Sep: eqSep($2)}
 	}
 	| READ ONLY
 	{
@@ -3285,13 +3701,18 @@ table_option:
 	{
 		$$ = ast.TableOption{Name: "read write"}
 	}
-	| PARALLEL COMP_EQ table_option_value
+	| PARALLEL opt_equal table_option_value
 	{
-		$$ = ast.TableOption{Name: "parallel", Value: asStr($3)}
+		$$ = ast.TableOption{Name: "parallel", Value: asStr($3), Sep: eqSep($2)}
 	}
-	| PARALLEL table_option_value
+	// MERGE 子表的 UNION=(t1, t2) / UNION=t1 形态。
+	| UNION opt_equal '(' name_list ')'
 	{
-		$$ = ast.TableOption{Name: "parallel", Value: asStr($2)}
+		$$ = ast.TableOption{Name: "union", Value: "(" + strings.Join(asStringList($4), ", ") + ")", Sep: eqSep($2)}
+	}
+	| UNION opt_equal table_name
+	{
+		$$ = ast.TableOption{Name: "union", Value: asIdentName($3), Sep: eqSep($2)}
 	}
 
 table_option_value:
@@ -3326,6 +3747,15 @@ table_option_value:
 	| DYNAMIC
 	{
 		$$ = "DYNAMIC"
+	}
+	// 保留字取值：SECONDARY_ENGINE=NULL、ROW_FORMAT=DEFAULT、PACK_KEYS=DEFAULT 等。
+	| NULLX
+	{
+		$$ = "NULL"
+	}
+	| DEFAULT
+	{
+		$$ = "DEFAULT"
 	}
 
 opt_if_not_exists:
@@ -3459,37 +3889,29 @@ db_opts_opt:
 	}
 
 db_opt:
-	DEFAULT CHARSET NAME_OB
-	{
-		$$ = dbOpts{charset: asIdentName($3)}
-	}
-	| DEFAULT CHARACTER SET NAME_OB
+	DEFAULT CHARSET opt_equal NAME_OB
 	{
 		$$ = dbOpts{charset: asIdentName($4)}
 	}
-	| DEFAULT CHARACTER SET COMP_EQ NAME_OB
+	| DEFAULT CHARACTER SET opt_equal NAME_OB
 	{
 		$$ = dbOpts{charset: asIdentName($5)}
 	}
-	| DEFAULT COLLATE NAME_OB
+	| DEFAULT COLLATE opt_equal NAME_OB
+	{
+		$$ = dbOpts{collate: asIdentName($4)}
+	}
+	| CHARSET opt_equal NAME_OB
+	{
+		$$ = dbOpts{charset: asIdentName($3)}
+	}
+	| CHARACTER SET opt_equal NAME_OB
+	{
+		$$ = dbOpts{charset: asIdentName($4)}
+	}
+	| COLLATE opt_equal NAME_OB
 	{
 		$$ = dbOpts{collate: asIdentName($3)}
-	}
-	| CHARSET NAME_OB
-	{
-		$$ = dbOpts{charset: asIdentName($2)}
-	}
-	| CHARSET COMP_EQ NAME_OB
-	{
-		$$ = dbOpts{charset: asIdentName($3)}
-	}
-	| CHARACTER SET NAME_OB
-	{
-		$$ = dbOpts{charset: asIdentName($3)}
-	}
-	| COLLATE NAME_OB
-	{
-		$$ = dbOpts{collate: asIdentName($2)}
 	}
 
 /* ---------------- DROP / TRUNCATE ---------------- */
@@ -4046,13 +4468,66 @@ opt_handler_limit:
 	}
 
 create_view_stmt:
-	CREATE VIEW table_name col_list_opt AS select_stmt
+	CREATE opt_or_replace create_opts VIEW table_name col_list_opt AS select_stmt opt_check_option
 	{
-		$$ = &ast.CreateViewStmt{Name: asIdent($3), Columns: asIdentList($4), Select: asSelect($6)}
+		o := asCreateOpts($3)
+		$$ = &ast.CreateViewStmt{OrReplace: asBool($2), Algorithm: o.algorithm, Definer: o.definer,
+			Security: o.security, Name: asIdent($5), Columns: asIdentList($6), Select: asSelect($8),
+			CheckOption: asStr($9)}
 	}
-	| CREATE OR REPLACE VIEW table_name col_list_opt AS select_stmt
+
+create_opts:
+	/*empty*/
 	{
-		$$ = &ast.CreateViewStmt{OrReplace: true, Name: asIdent($5), Columns: asIdentList($6), Select: asSelect($8)}
+		$$ = createOpts{}
+	}
+	| create_opts create_opt
+	{
+		$$ = mergeCreateOpts($1, $2)
+	}
+
+create_opt:
+	ALGORITHM COMP_EQ UNDEFINED
+	{
+		$$ = createOpts{algorithm: "UNDEFINED"}
+	}
+	| ALGORITHM COMP_EQ MERGE
+	{
+		$$ = createOpts{algorithm: "MERGE"}
+	}
+	| ALGORITHM COMP_EQ TEMPTABLE
+	{
+		$$ = createOpts{algorithm: "TEMPTABLE"}
+	}
+	| DEFINER COMP_EQ user_spec
+	{
+		$$ = createOpts{definer: userSpecText(asUserSpec($3))}
+	}
+	| SQL SECURITY DEFINER
+	{
+		$$ = createOpts{security: "DEFINER"}
+	}
+	| SQL SECURITY INVOKER
+	{
+		$$ = createOpts{security: "INVOKER"}
+	}
+
+opt_check_option:
+	/*empty*/
+	{
+		$$ = ""
+	}
+	| WITH CHECK OPTION
+	{
+		$$ = "WITH CHECK OPTION"
+	}
+	| WITH CASCADED CHECK OPTION
+	{
+		$$ = "WITH CASCADED CHECK OPTION"
+	}
+	| WITH LOCAL CHECK OPTION
+	{
+		$$ = "WITH LOCAL CHECK OPTION"
 	}
 
 drop_view_stmt:
@@ -4149,6 +4624,13 @@ user_spec:
 	user_name AT user_host
 	{
 		$$ = ast.UserSpec{Name: asStr($1), Host: asStr($3), HasHost: true}
+	}
+	// 裸账号 u@localhost：`@localhost` 被词法扫成 USER_VARIABLE，取它的名字当 host。
+	// GRANT/REVOKE 的 'u'@'h' 形态仍走上面那条，@var 在 SET/SELECT 中不受影响。
+	| user_name USER_VARIABLE
+	{
+		v := $2.(*ast.Variable)
+		$$ = ast.UserSpec{Name: asStr($1), Host: v.Name, HasHost: true}
 	}
 	| user_name
 	{
@@ -4300,6 +4782,10 @@ table_maint_stmt:
 	{
 		$$ = &ast.TableMaintStmt{Kind: "REPAIR", Tables: asIdentList($3)}
 	}
+	| CHECK TABLE table_name_list
+	{
+		$$ = &ast.TableMaintStmt{Kind: "CHECK", Tables: asIdentList($3)}
+	}
 
 rename_table_stmt:
 	RENAME TABLE rename_pair_list
@@ -4324,9 +4810,11 @@ rename_pair:
 	}
 
 load_data_stmt:
-	LOAD DATA opt_direct_hint opt_local INFILE STRING_VALUE opt_load_conflict INTO TABLE table_name load_fields_opt load_lines_opt load_ignore_lines_opt load_cols_opt
+	LOAD DATA opt_direct_hint opt_local INFILE STRING_VALUE opt_load_conflict INTO TABLE table_name load_charset_opt load_fields_opt load_lines_opt load_ignore_lines_opt load_cols_opt load_set_opt
 	{
 		conflict := asStr($7)
+		f := asIntoFields($12)
+		l := asIntoFields($13)
 		$$ = &ast.LoadDataStmt{
 			Hint:               asStr($3),
 			Local:              asBool($4),
@@ -4334,11 +4822,65 @@ load_data_stmt:
 			Replace:            conflict == "REPLACE",
 			Ignore:             conflict == "IGNORE",
 			Table:              asIdent($10),
-			FieldsTerminatedBy: asStr($11),
-			LinesTerminatedBy:  asStr($12),
-			IgnoreLines:        asExpr($13),
-			Columns:            asIdentList($14),
+			Charset:            asStr($11),
+			FieldsTerminatedBy: f.fields,
+			EnclosedBy:         f.enclosed,
+			EscapedBy:          f.escaped,
+			LinesStartingBy:    l.linesStart,
+			LinesTerminatedBy:  l.lines,
+			IgnoreLines:        asExpr($14),
+			Columns:            asIdentList($15),
+			Set:                asAssignList($16),
 		}
+	}
+	| LOAD XML opt_local INFILE STRING_VALUE opt_load_conflict INTO TABLE table_name load_charset_opt xml_rows_opt load_cols_opt load_set_opt
+	{
+		conflict := asStr($6)
+		$$ = &ast.LoadDataStmt{
+			Xml:     true,
+			Local:   asBool($3),
+			Infile:  asLitValue($5),
+			Replace: conflict == "REPLACE",
+			Ignore:  conflict == "IGNORE",
+			Table:   asIdent($9),
+			Charset: asStr($10),
+			RowsTag: asStr($11),
+			Columns: asIdentList($12),
+			Set:     asAssignList($13),
+		}
+	}
+
+// load_charset_opt 是 LOAD DATA/XML 的 `CHARACTER SET cs` 尾。
+load_charset_opt:
+	/*empty*/
+	{
+		$$ = ""
+	}
+	| CHARACTER SET NAME_OB
+	{
+		$$ = asIdentName($3)
+	}
+
+// xml_rows_opt 是 LOAD XML 的 `ROWS IDENTIFIED BY '<tag>'`。
+xml_rows_opt:
+	/*empty*/
+	{
+		$$ = ""
+	}
+	| ROWS IDENTIFIED BY STRING_VALUE
+	{
+		$$ = asLitValue($4)
+	}
+
+// load_set_opt 是 LOAD 末尾的 `SET a=1, b=2`。
+load_set_opt:
+	/*empty*/
+	{
+		$$ = nil
+	}
+	| SET assignment_list
+	{
+		$$ = $2
 	}
 
 opt_direct_hint:
@@ -4375,24 +4917,93 @@ opt_load_conflict:
 		$$ = "IGNORE"
 	}
 
+// load_fields_opt 收 FIELDS TERMINATED BY / [OPTIONALLY] ENCLOSED BY / ESCAPED BY 的任意组合。
 load_fields_opt:
 	/*empty*/
 	{
-		$$ = ""
+		$$ = intoFields{}
 	}
-	| FIELDS TERMINATED BY STRING_VALUE
+	| FIELDS load_field_item_list
 	{
-		$$ = asLitValue($4)
+		$$ = $2
 	}
 
+load_field_item_list:
+	load_field_item
+	{
+		$$ = $1
+	}
+	| load_field_item_list load_field_item
+	{
+		prev := $1.(intoFields)
+		cur := $2.(intoFields)
+		if cur.fields != "" {
+			prev.fields = cur.fields
+		}
+		if cur.enclosed != "" {
+			prev.enclosed = cur.enclosed
+		}
+		if cur.escaped != "" {
+			prev.escaped = cur.escaped
+		}
+		$$ = prev
+	}
+
+load_field_item:
+	TERMINATED BY STRING_VALUE
+	{
+		$$ = intoFields{fields: asLitValue($3)}
+	}
+	| ENCLOSED BY STRING_VALUE
+	{
+		$$ = intoFields{enclosed: asLitValue($3)}
+	}
+	| OPTIONALLY ENCLOSED BY STRING_VALUE
+	{
+		$$ = intoFields{enclosed: asLitValue($4)}
+	}
+	| ESCAPED BY STRING_VALUE
+	{
+		$$ = intoFields{escaped: asLitValue($3)}
+	}
+
+// load_lines_opt 收 LINES STARTING BY / TERMINATED BY。
 load_lines_opt:
 	/*empty*/
 	{
-		$$ = ""
+		$$ = intoFields{}
 	}
-	| LINES TERMINATED BY STRING_VALUE
+	| LINES load_line_item_list
 	{
-		$$ = asLitValue($4)
+		$$ = $2
+	}
+
+load_line_item_list:
+	load_line_item
+	{
+		$$ = $1
+	}
+	| load_line_item_list load_line_item
+	{
+		prev := $1.(intoFields)
+		cur := $2.(intoFields)
+		if cur.linesStart != "" {
+			prev.linesStart = cur.linesStart
+		}
+		if cur.lines != "" {
+			prev.lines = cur.lines
+		}
+		$$ = prev
+	}
+
+load_line_item:
+	STARTING BY STRING_VALUE
+	{
+		$$ = intoFields{linesStart: asLitValue($3)}
+	}
+	| TERMINATED BY STRING_VALUE
+	{
+		$$ = intoFields{lines: asLitValue($3)}
 	}
 
 load_ignore_lines_opt:
@@ -4572,6 +5183,19 @@ purge_stmt:
 	| PURGE RECYCLEBIN
 	{
 		$$ = &ast.PurgeStmt{Kind: "RECYCLEBIN"}
+	}
+	// PURGE BINARY LOGS TO 'file' / BEFORE 'ts' / BEFORE expr。
+	| PURGE BINARY LOGS TO STRING_VALUE
+	{
+		$$ = &ast.PurgeStmt{Kind: "BINARY LOGS TO", Value: asLitValue($5)}
+	}
+	| PURGE BINARY LOGS BEFORE expr
+	{
+		$$ = &ast.PurgeStmt{Kind: "BINARY LOGS BEFORE", Expr: asExpr($5)}
+	}
+	| RESET NAME_OB
+	{
+		$$ = &ast.ResetStmt{Target: strings.ToUpper(asIdentName($2))}
 	}
 
 merge_stmt:
@@ -5058,6 +5682,69 @@ alter_action:
 	{
 		$$ = ast.AlterAction{Kind: ast.AlterDisableKeys}
 	}
+	// ALTER TABLE 的通用表选项入口。只接真正缺的四种，不用整条
+	// `table_option`：TABLESPACE / READ ONLY 已各有分支，整体接入会与
+	// `TABLESPACE ts` 在归约处产生 reduce/reduce 冲突。
+	| NAME_OB opt_equal table_option_value
+	{
+		o := ast.TableOption{Name: strings.ToLower(asIdentName($1)), Value: asStr($3), Sep: eqSep($2)}
+		$$ = ast.AlterAction{Kind: ast.AlterTableOption, TableOption: &o}
+	}
+	| COMMENT opt_equal table_option_value
+	{
+		o := ast.TableOption{Name: "comment", Value: asStr($3), Sep: eqSep($2)}
+		$$ = ast.AlterAction{Kind: ast.AlterTableOption, TableOption: &o}
+	}
+	| DEFAULT COLLATE opt_equal NAME_OB
+	{
+		o := ast.TableOption{Name: "default collate", Value: asIdentName($4), Sep: eqSep($3)}
+		$$ = ast.AlterAction{Kind: ast.AlterTableOption, TableOption: &o}
+	}
+	| RENAME AS table_name
+	{
+		$$ = ast.AlterAction{Kind: ast.AlterRenameAs, Target: asIdent($3)}
+	}
+	| ANALYZE PARTITION part_name_or_all
+	{
+		na := $3.(nameOrAll)
+		$$ = ast.AlterAction{Kind: ast.AlterAnalyzePartition, Names: na.names, All: na.all}
+	}
+	| CHECK PARTITION part_name_or_all
+	{
+		na := $3.(nameOrAll)
+		$$ = ast.AlterAction{Kind: ast.AlterCheckPartition, Names: na.names, All: na.all}
+	}
+	| OPTIMIZE PARTITION part_name_or_all
+	{
+		na := $3.(nameOrAll)
+		$$ = ast.AlterAction{Kind: ast.AlterOptimizePartition, Names: na.names, All: na.all}
+	}
+	| REBUILD PARTITION part_name_or_all
+	{
+		na := $3.(nameOrAll)
+		$$ = ast.AlterAction{Kind: ast.AlterRebuildPartition, Names: na.names, All: na.all}
+	}
+	| REPAIR PARTITION part_name_or_all
+	{
+		na := $3.(nameOrAll)
+		$$ = ast.AlterAction{Kind: ast.AlterRepairPartition, Names: na.names, All: na.all}
+	}
+	| DISCARD TABLESPACE
+	{
+		$$ = ast.AlterAction{Kind: ast.AlterDiscardTablespace}
+	}
+	| IMPORT TABLESPACE
+	{
+		$$ = ast.AlterAction{Kind: ast.AlterImportTablespace}
+	}
+	| ORDER BY order_list
+	{
+		$$ = ast.AlterAction{Kind: ast.AlterOrderBy, OrderBy: asOrderList($3)}
+	}
+	| ENABLE ROW LEVEL SECURITY
+	{
+		$$ = ast.AlterAction{Kind: ast.AlterEnableRLS}
+	}
 
 alter_index_option:
 	GLOBAL
@@ -5088,6 +5775,22 @@ alter_index_option:
 	{
 		$$ = "USING HASH"
 	}
+	| VISIBLE
+	{
+		$$ = "VISIBLE"
+	}
+	| INVISIBLE
+	{
+		$$ = "INVISIBLE"
+	}
+	| ALGORITHM COMP_EQ NAME_OB
+	{
+		$$ = "ALGORITHM=" + asIdentName($3)
+	}
+	| LOCK COMP_EQ NAME_OB
+	{
+		$$ = "LOCK=" + asIdentName($3)
+	}
 
 opt_index_tail:
 	/*empty*/
@@ -5108,6 +5811,7 @@ opt_index_tail:
 	}
 	| opt_index_tail WITH COLUMN GROUP '(' column_group_elements ')'
 	{
+		gateFeat(yylex, feature.FColumnStoreIndex, "WITH COLUMN GROUP requires OceanBase 4.3+")
 		t := $1.(withTail)
 		t.colgroup = "WITH COLUMN GROUP (" + asStr($6) + ")"
 		$$ = t
@@ -5116,6 +5820,12 @@ opt_index_tail:
 	{
 		t := $1.(withTail)
 		t.storing = append(t.storing, asIdentList($4)...)
+		$$ = t
+	}
+	| opt_index_tail WITH PARSER NAME_OB
+	{
+		t := $1.(withTail)
+		t.parser = asIdentName($4)
 		$$ = t
 	}
 
@@ -5320,6 +6030,185 @@ proc_body:
 	{
 		$$ = &ast.PLBlock{Statements: asNodes($2)}
 	}
+	| RETURN expr
+	{
+		// A FUNCTION body may be the bare `RETURN expr` statement.
+		$$ = &ast.PLBlock{Statements: []ast.Node{&ast.PLReturnStmt{Expr: asExpr($2)}}}
+	}
+
+proc_features:
+	/*empty*/
+	{
+		$$ = []ast.RoutineFeature(nil)
+	}
+	| proc_features proc_feature
+	{
+		$$ = appendFeature($1, $2.(ast.RoutineFeature))
+	}
+
+proc_feature:
+	DETERMINISTIC
+	{
+		$$ = ast.RoutineFeature{Name: "DETERMINISTIC"}
+	}
+	| NOT DETERMINISTIC
+	{
+		$$ = ast.RoutineFeature{Name: "NOT DETERMINISTIC"}
+	}
+	| LANGUAGE SQL
+	{
+		$$ = ast.RoutineFeature{Name: "LANGUAGE SQL"}
+	}
+	| SQL SECURITY DEFINER
+	{
+		$$ = ast.RoutineFeature{Name: "SQL SECURITY", Value: "DEFINER"}
+	}
+	| SQL SECURITY INVOKER
+	{
+		$$ = ast.RoutineFeature{Name: "SQL SECURITY", Value: "INVOKER"}
+	}
+	| COMMENT STRING_VALUE
+	{
+		$$ = ast.RoutineFeature{Name: "COMMENT", Value: asLitValue($2)}
+	}
+	| CONTAINS SQL
+	{
+		$$ = ast.RoutineFeature{Name: "CONTAINS SQL"}
+	}
+	| NO SQL
+	{
+		$$ = ast.RoutineFeature{Name: "NO SQL"}
+	}
+	| READS SQL DATA
+	{
+		$$ = ast.RoutineFeature{Name: "READS SQL DATA"}
+	}
+	| MODIFIES SQL DATA
+	{
+		$$ = ast.RoutineFeature{Name: "MODIFIES SQL DATA"}
+	}
+
+trigger_time:
+	BEFORE
+	{
+		$$ = "BEFORE"
+	}
+	| AFTER
+	{
+		$$ = "AFTER"
+	}
+
+trigger_event:
+	INSERT
+	{
+		$$ = "INSERT"
+	}
+	| UPDATE
+	{
+		$$ = "UPDATE"
+	}
+	| DELETE
+	{
+		$$ = "DELETE"
+	}
+
+opt_trigger_order:
+	/*empty*/
+	{
+		$$ = triggerOrder{}
+	}
+	| FOLLOWS NAME_OB
+	{
+		$$ = triggerOrder{kind: "FOLLOWS", ref: asIdent($2)}
+	}
+	| PRECEDES NAME_OB
+	{
+		$$ = triggerOrder{kind: "PRECEDES", ref: asIdent($2)}
+	}
+
+trigger_body:
+	sp_stmt
+	{
+		$$ = asNode($1)
+	}
+
+event_schedule:
+	ON SCHEDULE AT expr
+	{
+		$$ = "ON SCHEDULE AT " + exprText(asExpr($4))
+	}
+	| ON SCHEDULE EVERY expr date_unit opt_schedule_starts opt_schedule_ends
+	{
+		$$ = "ON SCHEDULE EVERY " + exprText(asExpr($4)) + " " + asStr($5) + asStr($6) + asStr($7)
+	}
+
+opt_schedule_starts:
+	/*empty*/
+	{
+		$$ = ""
+	}
+	| STARTS expr
+	{
+		$$ = " STARTS " + exprText(asExpr($2))
+	}
+
+opt_schedule_ends:
+	/*empty*/
+	{
+		$$ = ""
+	}
+	| ENDS expr
+	{
+		$$ = " ENDS " + exprText(asExpr($2))
+	}
+
+opt_event_completion:
+	/*empty*/
+	{
+		$$ = ""
+	}
+	| ON COMPLETION PRESERVE
+	{
+		$$ = "ON COMPLETION PRESERVE"
+	}
+	| ON COMPLETION NOT PRESERVE
+	{
+		$$ = "ON COMPLETION NOT PRESERVE"
+	}
+
+opt_event_status:
+	/*empty*/
+	{
+		$$ = ""
+	}
+	| ENABLE
+	{
+		$$ = "ENABLE"
+	}
+	| DISABLE
+	{
+		$$ = "DISABLE"
+	}
+	| DISABLE ON SLAVE
+	{
+		$$ = "DISABLE ON SLAVE"
+	}
+
+opt_event_comment:
+	/*empty*/
+	{
+		$$ = ""
+	}
+	| COMMENT STRING_VALUE
+	{
+		$$ = asLitValue($2)
+	}
+
+event_body:
+	sp_stmt
+	{
+		$$ = asNode($1)
+	}
 
 sp_stmts:
 	/*empty*/
@@ -5368,6 +6257,10 @@ sp_stmt:
 	| SET set_lhs COMP_EQ expr
 	{
 		$$ = &ast.PLSetStmt{Name: asStr($2), IsUserVar: strings.HasPrefix(asStr($2), "@"), Expr: asExpr($4)}
+	}
+	| SET set_lhs COLONEQ expr
+	{
+		$$ = &ast.PLSetStmt{Name: asStr($2), IsUserVar: strings.HasPrefix(asStr($2), "@"), Expr: asExpr($4), Op: ":="}
 	}
 	| IF expr THEN sp_stmts sp_elseifs opt_sp_else END IF
 	{
@@ -5627,6 +6520,14 @@ show_body:
 	{
 		$$ = &ast.ShowStmt{Kind: "create trigger", Target: asIdent($3)}
 	}
+	| CREATE EVENT table_name
+	{
+		$$ = &ast.ShowStmt{Kind: "create event", Target: asIdent($3)}
+	}
+	| show_scope_opt TENANT
+	{
+		$$ = &ast.ShowStmt{Scope: asStr($1), Kind: "tenant"}
+	}
 	| COLUMNS FROM table_name show_from_opt like_opt opt_show_where
 	{
 		$$ = &ast.ShowStmt{Kind: "columns", Target: asIdent($3), From: asIdent($4), Like: asExpr($5), Where: asExpr($6)}
@@ -5788,9 +6689,9 @@ set_stmt:
 	}
 
 set_body:
-	NAMES names_arg
+	NAMES names_arg opt_names_collate
 	{
-		$$ = &ast.SetStmt{Items: []*ast.SetItem{{Name: "NAMES", Value: asExpr($2)}}}
+		$$ = &ast.SetStmt{Items: []*ast.SetItem{{Name: "NAMES", Value: asExpr($2), Collate: asStr($3)}}}
 	}
 	| opt_scope TRANSACTION transaction_characteristics
 	{
@@ -5824,6 +6725,17 @@ set_body:
 	| set_item_list
 	{
 		$$ = $1
+	}
+
+// opt_names_collate 是 SET NAMES x COLLATE y 的排序规则尾。
+opt_names_collate:
+	/*empty*/
+	{
+		$$ = ""
+	}
+	| COLLATE NAME_OB
+	{
+		$$ = asIdentName($2)
 	}
 
 set_role_target:
@@ -5918,6 +6830,43 @@ set_item:
 			it.Scope = strings.ToLower(s)
 		}
 		$$ = it
+	}
+	| opt_scope set_lhs COLONEQ expr
+	{
+		it := &ast.SetItem{Name: asStr($2), Value: asExpr($4), Op: ":="}
+		if s := asStr($1); s != "" {
+			it.Scope = strings.ToLower(s)
+		}
+		$$ = it
+	}
+	// SET x=ON / OFF / DEFAULT：这几个字面量不是 expr 的起始终结符，
+	// 单独列一条避免把 ON 引入表达式文法。
+	| opt_scope set_lhs COMP_EQ set_keyword_value
+	{
+		it := &ast.SetItem{Name: asStr($2), Value: asExpr($4), Keyword: asIdentName($4)}
+		if s := asStr($1); s != "" {
+			it.Scope = strings.ToLower(s)
+		}
+		$$ = it
+	}
+	| opt_scope set_lhs COLONEQ set_keyword_value
+	{
+		it := &ast.SetItem{Name: asStr($2), Value: asExpr($4), Op: ":=", Keyword: asIdentName($4)}
+		if s := asStr($1); s != "" {
+			it.Scope = strings.ToLower(s)
+		}
+		$$ = it
+	}
+
+set_keyword_value:
+	ON
+	{
+		// 关键字值按标识符渲染（ON/OFF 不加引号，且不会被当作列名转义）。
+		$$ = newIdent("ON")
+	}
+	| OFF
+	{
+		$$ = newIdent("OFF")
 	}
 
 set_lhs:
@@ -6093,7 +7042,16 @@ begin_stmt:
 	}
 	| START TRANSACTION opt_start_read
 	{
-		$$ = &ast.BeginStmt{ReadOnly: asBool($3)}
+		b := &ast.BeginStmt{Start: true}
+		switch asStr($3) {
+		case "READ ONLY":
+			b.ReadOnly = true
+		case "READ WRITE":
+			b.ReadWrite = true
+		case "WITH CONSISTENT SNAPSHOT":
+			b.ConsistentSnapshot = true
+		}
+		$$ = b
 	}
 
 opt_work:
@@ -6109,27 +7067,37 @@ opt_work:
 opt_start_read:
 	/*empty*/
 	{
-		$$ = false
+		$$ = ""
 	}
 	| READ ONLY
 	{
-		$$ = true
+		$$ = "READ ONLY"
 	}
 	| READ WRITE
 	{
-		$$ = false
+		$$ = "READ WRITE"
+	}
+	| WITH CONSISTENT SNAPSHOT
+	{
+		$$ = "WITH CONSISTENT SNAPSHOT"
 	}
 
 commit_stmt:
 	COMMIT opt_work opt_chain
 	{
-		$$ = &ast.CommitStmt{Work: asBool($2), Chain: asStr($3) == "CHAIN", Release: asStr($3) == "RELEASE"}
+		c := asStr($3)
+		$$ = &ast.CommitStmt{Work: asBool($2),
+			Chain: c == "CHAIN", Release: c == "RELEASE",
+			NoChain: c == "NO CHAIN", NoRelease: c == "NO RELEASE"}
 	}
 
 rollback_stmt:
 	ROLLBACK opt_work opt_chain
 	{
-		$$ = &ast.RollbackStmt{Work: asBool($2), Chain: asStr($3) == "CHAIN", Release: asStr($3) == "RELEASE"}
+		c := asStr($3)
+		$$ = &ast.RollbackStmt{Work: asBool($2),
+			Chain: c == "CHAIN", Release: c == "RELEASE",
+			NoChain: c == "NO CHAIN", NoRelease: c == "NO RELEASE"}
 	}
 	| ROLLBACK opt_work TO savepoint_kw NAME_OB
 	{
@@ -6146,6 +7114,27 @@ opt_chain:
 		$$ = "CHAIN"
 	}
 	| AND RELEASE
+	{
+		$$ = "RELEASE"
+	}
+	// 裸 RELEASE（MySQL 允许省略 AND）与显式 NO CHAIN / NO RELEASE。
+	| NO CHAIN
+	{
+		$$ = "NO CHAIN"
+	}
+	| NO RELEASE
+	{
+		$$ = "NO RELEASE"
+	}
+	| AND NO CHAIN
+	{
+		$$ = "NO CHAIN"
+	}
+	| AND NO RELEASE
+	{
+		$$ = "NO RELEASE"
+	}
+	| RELEASE
 	{
 		$$ = "RELEASE"
 	}

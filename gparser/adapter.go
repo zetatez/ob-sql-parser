@@ -36,6 +36,8 @@ type obLexer struct {
 	pendingSub    bool         // a SUBPARTITION keyword just came through; "template" is contextual
 	pendingCreate bool         // a statement-initial CREATE just came through; next word may be TABLE
 	inCreateTable bool         // inside CREATE TABLE, needed to recognize option-position keywords
+	pendingAlter  bool         // a statement-initial ALTER just came through; next word should be TABLE
+	inAlterTable  bool         // inside ALTER TABLE: ANALYZE/REBUILD are partition maintenance keywords
 	depth         int          // paren depth inside CREATE TABLE
 	optsReady     bool         // the CREATE TABLE column list has closed; table options may follow
 	demote        map[int]bool // token offsets to read as identifiers instead of keywords
@@ -163,6 +165,8 @@ func (l *obLexer) reset() {
 	l.pendingSub = false
 	l.pendingCreate = false
 	l.inCreateTable = false
+	l.pendingAlter = false
+	l.inAlterTable = false
 	l.depth = 0
 	l.optsReady = false
 	l.gated = false
@@ -182,6 +186,7 @@ func (l *obLexer) Lex(lval *yySymType) int {
 		l.inGrant = false
 		l.pendingUser = false
 		l.pendingCreate, l.inCreateTable, l.optsReady, l.depth = false, false, false, 0
+		l.pendingAlter, l.inAlterTable = false, false
 		l.justEnded = true
 		l.atStart = true
 		return ';'
@@ -198,6 +203,27 @@ func (l *obLexer) Lex(lval *yySymType) int {
 	// maintenance keyword; elsewhere (EXPLAIN / identifiers) it stays NAME_OB.
 	if first && t.Type == token.IDENT && strings.EqualFold(t.Value, "analyze") {
 		term = ANALYZE
+	}
+	// Within ALTER TABLE, ANALYZE and REBUILD are partition maintenance
+	// verbs. Both are non-reserved words, so they stay identifiers elsewhere
+	// (a column named analyze keeps working).
+	if l.inAlterTable && t.Type == token.IDENT {
+		switch strings.ToLower(t.Value) {
+		case "analyze":
+			term = ANALYZE
+		case "rebuild":
+			term = REBUILD
+		}
+	}
+	// Track `ALTER TABLE` so the two verbs above only apply there.
+	if first && term == ALTER {
+		l.pendingAlter = true
+	} else if l.pendingAlter {
+		if t.Type == token.IDENT && strings.EqualFold(t.Value, "table") {
+			l.inAlterTable, l.pendingAlter = true, false
+		} else {
+			l.pendingAlter = false
+		}
 	}
 	if first && (term == GRANT || term == REVOKE || term == AUDIT || term == NOAUDIT) {
 		l.inGrant = true
@@ -355,13 +381,19 @@ func (l *obLexer) mapToken(t token.Token, lval *yySymType) int {
 		if term, ok := keywordTerminal[low]; ok {
 			return term
 		}
+		// `READS SQL DATA` / `MODIFIES SQL DATA`: DATA is not a global keyword
+		// (it must stay usable as a column name), so recognize it only directly
+		// after SQL, which is where the routine characteristic puts it.
+		if low == "data" && l.i >= 2 && strings.EqualFold(l.toks[l.i-2].Value, "sql") {
+			return DATA
+		}
 		lval.node = &ast.Identifier{Parts: []string{word}}
 		return NAME_OB
 	case token.STRING:
 		if i := strings.IndexByte(t.Value, 0); i >= 0 {
 			lval.node = &ast.Literal{LitType: ast.LitString, Value: t.Value[i+1:], Text: t.Literal, Charset: t.Value[:i]}
 		} else {
-			lval.node = &ast.Literal{LitType: ast.LitString, Value: t.Value, Text: t.Literal}
+			lval.node = &ast.Literal{LitType: ast.LitString, Value: t.Value, Text: t.Literal, Prefix: t.Keyword}
 		}
 		return STRING_VALUE
 	case token.INT:
@@ -442,8 +474,8 @@ func (l *obLexer) mapToken(t token.Token, lval *yySymType) int {
 	case token.NULLSAFE_EQ:
 		return NSEQ
 	case token.ASSIGN:
-		// SET @x := 1 (MySQL legacy) is canonicalized to '='
-		return COMP_EQ
+		// Kept distinct from '=' so `SET @x := 1` renders verbatim.
+		return COLONEQ
 	case token.SHL:
 		return SHIFT_LEFT
 	case token.SHR:
@@ -458,6 +490,8 @@ func (l *obLexer) mapToken(t token.Token, lval *yySymType) int {
 			return OROR
 		case "&&":
 			return ANDAND
+		case "!":
+			return '!'
 		case ":":
 			return ':'
 		}
@@ -519,6 +553,19 @@ var keywordTerminal = map[string]int{
 	"invisible": INVISIBLE, "cast": CAST, "for": FOR, "share": SHARE,
 	"key_block_size": KEY_BLOCK_SIZE, "block_size": BLOCK_SIZE, "action": ACTION, "no": NO,
 	"enable": ENABLE, "disable": DISABLE, "zerofill": ZEROFILL, "visible": VISIBLE, "each": EACH, "storing": STORING, "srid": SRID, "column_format": COLUMN_FORMAT, "fulltext": FULLTEXT, "spatial": SPATIAL, "algorithm": ALGORITHM, "fixed": FIXED, "dynamic": DYNAMIC, "binary": BINARY,
+	// 批次6：表选项/列属性/多词类型名/JSON_TABLE。这些词均为非保留字，可被 demote 回标识符。
+	"disk": DISK, "enforced": ENFORCED, "engine_attribute": ENGINE_ATTRIBUTE,
+	"secondary_engine_attribute": SECONDARY_ENGINE_ATTRIBUTE, "ascii": ASCII, "unicode": UNICODE,
+	"precision": PRECISION, "varying": VARYING, "long": LONG,
+	"national": NATIONAL, "json_table": JSON_TABLE, "path": PATH,
+	// 批次4：量词、IS [NOT] UNKNOWN、窗口 EXCLUDE/GROUPS、CAST 的 SIGNED [INTEGER]。
+	// 均为非保留字，作为列名时仍可经 demote 回标识符。
+	"any": ANY, "some": SOME, "unknown": UNKNOWN, "exclude": EXCLUDE,
+	"groups": GROUPS, "ties": TIES, "others": OTHERS, "integer": INTEGER, "signed": SIGNED,
+	// 批次5：LOAD 的段/行选项、LOAD XML、RESET、WITH CONSISTENT SNAPSHOT、SET OFF。
+	"enclosed": ENCLOSED, "optionally": OPTIONALLY,
+	"escaped": ESCAPED, "starting": STARTING, "xml": XML, "reset": RESET,
+	"consistent": CONSISTENT, "off": OFF,
 	"account": ACCOUNT, "random": RANDOM,
 	"window": WINDOW, "recursive": RECURSIVE, "escape": ESCAPE,
 	"div": DIV, "mod": MOD, "sounds": SOUNDS,
@@ -579,4 +626,14 @@ var keywordTerminal = map[string]int{
 	"iterate": ITERATE, "found": FOUND, "without": WITHOUT, "locked": LOCKED,
 	"validation": VALIDATION, "nowait": NOWAIT, "skip": SKIP,
 	"empty": EMPTY, "error": ERROR,
+	"deterministic": DETERMINISTIC, "language": LANGUAGE, "security": SECURITY,
+	"definer": DEFINER, "invoker": INVOKER, "reads": READS, "modifies": MODIFIES,
+	"contains": CONTAINS, "sql": SQL, "event": EVENT, "schedule": SCHEDULE,
+	"every": EVERY, "starts": STARTS, "ends": ENDS, "completion": COMPLETION,
+	"preserve": PRESERVE, "slave": SLAVE, "parser": PARSER,
+	"follows": FOLLOWS, "precedes": PRECEDES,
+	"temptable": TEMPTABLE, "undefined": UNDEFINED, "cascaded": CASCADED,
+	// AT only introduces `ON SCHEDULE AT ...`; the bare `@` host separator is
+	// lexed separately, so mapping the word is safe.
+	"at": AT,
 }

@@ -237,9 +237,24 @@ func (f *formatter) columnDef(c *ast.ColumnDef) string {
 		sb.WriteString(c.Collate)
 	}
 	if c.Check != nil {
+		if c.CheckName != "" {
+			sb.WriteString(" CONSTRAINT " + f.quoteIfNeeded(c.CheckName))
+		}
 		sb.WriteString(" CHECK (")
 		sb.WriteString(f.exprString(c.Check))
 		sb.WriteString(")")
+		if c.CheckEnforced != "" {
+			sb.WriteString(" " + c.CheckEnforced)
+		}
+	}
+	if c.Visible {
+		sb.WriteString(" VISIBLE")
+	}
+	if c.EngineAttr != "" {
+		sb.WriteString(" ENGINE_ATTRIBUTE " + f.stringLiteral(c.EngineAttr))
+	}
+	if c.SecondaryAttr != "" {
+		sb.WriteString(" SECONDARY_ENGINE_ATTRIBUTE " + f.stringLiteral(c.SecondaryAttr))
 	}
 	if c.Srid != "" {
 		sb.WriteString(" SRID " + c.Srid)
@@ -611,6 +626,58 @@ func (f *formatter) alterAction(a *ast.AlterAction) {
 		f.raw("ENABLE KEYS")
 	case ast.AlterDisableKeys:
 		f.raw("DISABLE KEYS")
+	case ast.AlterTableOption:
+		if a.TableOption != nil {
+			f.tableOption(*a.TableOption)
+		}
+	case ast.AlterRenameAs:
+		if a.Target != nil {
+			f.printf("RENAME AS %s", f.ident(a.Target))
+		}
+	case ast.AlterAnalyzePartition, ast.AlterCheckPartition, ast.AlterOptimizePartition,
+		ast.AlterRebuildPartition, ast.AlterRepairPartition:
+		f.printf("%s ", partitionVerb(a.Kind))
+		f.partitionTarget(a)
+	case ast.AlterDiscardTablespace:
+		f.raw("DISCARD TABLESPACE")
+	case ast.AlterImportTablespace:
+		f.raw("IMPORT TABLESPACE")
+	case ast.AlterOrderBy:
+		f.raw("ORDER BY ")
+		f.orderItems(a.OrderBy)
+	case ast.AlterEnableRLS:
+		f.raw("ENABLE ROW LEVEL SECURITY")
+	}
+}
+
+// partitionVerb 把分区维护动作映射回关键字（ANALYZE/CHECK/...）。
+func partitionVerb(k ast.AlterActionKind) string {
+	switch k {
+	case ast.AlterAnalyzePartition:
+		return "ANALYZE PARTITION"
+	case ast.AlterCheckPartition:
+		return "CHECK PARTITION"
+	case ast.AlterOptimizePartition:
+		return "OPTIMIZE PARTITION"
+	case ast.AlterRebuildPartition:
+		return "REBUILD PARTITION"
+	case ast.AlterRepairPartition:
+		return "REPAIR PARTITION"
+	}
+	return string(k)
+}
+
+// partitionTarget 渲染分区维护动作的目标：`p0, p1` 或 `ALL`。
+func (f *formatter) partitionTarget(a *ast.AlterAction) {
+	if a.All {
+		f.raw("ALL")
+		return
+	}
+	for i, n := range a.Names {
+		if i > 0 {
+			f.raw(", ")
+		}
+		f.raw(f.quoteIfNeeded(n))
 	}
 }
 func (f *formatter) propKV(o *ast.Option) {
@@ -692,16 +759,25 @@ func (f *formatter) tableOption(o ast.TableOption) {
 	case "tablespace":
 		f.printf(" TABLESPACE %s", o.Value)
 		return
+	case "tablespace storage":
+		f.printf(" TABLESPACE %s STORAGE DISK", o.Value)
+		return
 	case "read only", "read write":
 		f.printf(" %s", stringsUpper(o.Name))
 		return
 	}
+	// Sep is "=" for `NAME=value` and "" for the bare `NAME value` spelling;
+	// an unset Sep keeps the conventional `NAME=value` output.
+	sep := o.Sep
+	if sep == "" {
+		sep = " "
+	}
 	if o.Expr != nil {
-		f.printf(" %s=", stringsUpper(o.Name))
+		f.printf(" %s%s", stringsUpper(o.Name), sep)
 		f.expr(o.Expr)
 		return
 	}
-	f.printf(" %s=%s", stringsUpper(o.Name), o.Value)
+	f.printf(" %s%s%s", stringsUpper(o.Name), sep, o.Value)
 }
 
 // idents 以逗号分隔打印标识符列表（RETURNING 等）。

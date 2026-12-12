@@ -21,7 +21,45 @@ type StoredProcStmt struct {
 	Parameters  []ProcParam
 	Returns     string // FUNCTION RETURNS type
 	ReturnsArgs []Expression
-	Body        *PLBlock
+	// Features carries the routine characteristics in source order, e.g.
+	// DETERMINISTIC, LANGUAGE SQL, SQL SECURITY DEFINER, COMMENT '...'.
+	Features []RoutineFeature
+	// Definer is the quoted `'u'@'h'` creator, empty when absent.
+	Definer string
+	Body    *PLBlock
+}
+
+// RoutineFeature is one routine characteristic clause.
+type RoutineFeature struct {
+	Name  string // "DETERMINISTIC", "LANGUAGE SQL", "COMMENT", ...
+	Value string // COMMENT text, DEFINER/INVOKER for SQL SECURITY
+}
+
+// CreateTriggerStmt is CREATE [DEFINER=...] TRIGGER.
+type CreateTriggerStmt struct {
+	Base
+	Definer     string
+	IfNotExists bool
+	Name        *Identifier
+	Time        string // BEFORE / AFTER
+	Event       string // INSERT / UPDATE / DELETE
+	Table       *Identifier
+	Order       string // FOLLOWS/PSEUDO other; "" when absent
+	OrderRef    *Identifier
+	Body        Node // *PLBlock, or a single inner statement
+}
+
+// CreateEventStmt is CREATE [DEFINER=...] EVENT.
+type CreateEventStmt struct {
+	Base
+	Definer     string
+	IfNotExists bool
+	Name        *Identifier
+	Schedule    string // full ON SCHEDULE clause text
+	Completion  string // "", "PRESERVE", "NOT PRESERVE"
+	Status      string // "", "ENABLE", "DISABLE", "DISABLE ON SLAVE"
+	Comment     string
+	Body        Node
 }
 
 // DropRoutineStmt is DROP PROCEDURE|FUNCTION.
@@ -106,6 +144,7 @@ type PLSetStmt struct {
 	Name      string
 	IsUserVar bool
 	Expr      Expression
+	Op        string // "=" (default) or ":=" when the source used the legacy form
 }
 
 // PLDeclareStmt is DECLARE var[, var] type [DEFAULT expr].
@@ -189,6 +228,9 @@ func (n *StoredProcStmt) Children() []Node {
 func (n *DropRoutineStmt) Children() []Node { return nil }
 func (n *CallStmt) Children() []Node        { return enode(n.Args) }
 func (n *DoStmt) Children() []Node          { return childrenOf(n.Expr) }
+
+func (n *CreateTriggerStmt) Children() []Node { return childrenOf(n.Body) }
+func (n *CreateEventStmt) Children() []Node   { return childrenOf(n.Body) }
 
 func (n *PLBlock) Children() []Node {
 	return n.Statements

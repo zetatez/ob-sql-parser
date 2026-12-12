@@ -4,6 +4,7 @@ package ast
 type Assignment struct {
 	Column *Identifier
 	Expr   Expression
+	Op     string // "=" (default) or ":=" when the source used the legacy form
 }
 
 // InsertStmt is INSERT/REPLACE.

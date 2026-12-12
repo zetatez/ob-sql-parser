@@ -52,6 +52,8 @@ var factories = map[string]func() ast.Node{
 	"CommitStmt":              func() ast.Node { return &ast.CommitStmt{} },
 	"CreateDatabaseStmt":      func() ast.Node { return &ast.CreateDatabaseStmt{} },
 	"CreateIndexStmt":         func() ast.Node { return &ast.CreateIndexStmt{} },
+	"CreateEventStmt":         func() ast.Node { return &ast.CreateEventStmt{} },
+	"CreateTriggerStmt":       func() ast.Node { return &ast.CreateTriggerStmt{} },
 	"CreateLocationStmt":      func() ast.Node { return &ast.CreateLocationStmt{} },
 	"CreateMViewStmt":         func() ast.Node { return &ast.CreateMViewStmt{} },
 	"CreateOutlineStmt":       func() ast.Node { return &ast.CreateOutlineStmt{} },

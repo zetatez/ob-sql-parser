@@ -31,7 +31,7 @@ func (f *formatter) plStmt(n ast.Node) {
 	case *ast.PLBlock:
 		f.plBlock(v)
 	case *ast.PLSetStmt:
-		f.printf("SET %s = ", v.Name)
+		f.printf("SET %s %s ", v.Name, assignOp(v.Op))
 		f.expr(v.Expr)
 	case *ast.PLDeclareStmt:
 		f.printf("DECLARE %s %s", strings.Join(v.Names, ", "), v.Type)

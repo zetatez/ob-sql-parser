@@ -41,6 +41,11 @@ type colAttrs struct {
 	columnFormat  string
 	storage       string
 	binaryAttr    bool
+	visible       bool
+	checkEnforced string
+	checkName     string
+	engineAttr    string
+	secondaryAttr string
 }
 
 // asIndexCol 组装一个索引列（可带前缀长度与排序方向）。
@@ -316,8 +321,17 @@ type intoFile struct {
 	lines  string
 }
 type intoFields struct {
-	fields string
-	lines  string
+	fields     string
+	lines      string
+	enclosed   string
+	escaped    string
+	linesStart string
+}
+
+// asIntoFields converts a parsed field/line option set to its helper form.
+func asIntoFields(v interface{}) intoFields {
+	f, _ := v.(intoFields)
+	return f
 }
 
 // procAnalyse is a parsed PROCEDURE ANALYSE(...) clause.
@@ -460,6 +474,38 @@ type frameSpec struct {
 	frame string
 	start string
 	end   string
+	// exclude 是窗口帧的 EXCLUDE CURRENT ROW|GROUP|TIES|NO OTHERS 子句。
+	exclude string
+}
+
+// jsonTableOn 累积 JSON_TABLE 列的 ON EMPTY / ON ERROR 子句文本。
+type jsonTableOn struct {
+	empty string
+	err   string
+}
+
+// jsonBehaviorText 把 ON EMPTY / ON ERROR 的取值渲染成 SQL 文本。
+func jsonBehaviorText(b *ast.JsonBehavior) string {
+	if b == nil {
+		return ""
+	}
+	switch b.Type {
+	case "NULL":
+		return "NULL"
+	case "ERROR":
+		return "ERROR"
+	default:
+		if b.Value != nil {
+			return "DEFAULT " + exprText(b.Value)
+		}
+		return b.Type
+	}
+}
+
+// asJsonTableCols 转换 JSON_TABLE 的列列表。
+func asJsonTableCols(v interface{}) []ast.JsonTableCol {
+	c, _ := v.([]ast.JsonTableCol)
+	return c
 }
 
 // groupOpt is a parsed GROUP BY clause result.
@@ -568,6 +614,7 @@ type withTail struct {
 	opts     []string
 	colgroup string
 	storing  []*ast.Identifier
+	parser   string
 }
 
 // identsJoin 把标识符列表拼成 "a, b"。
@@ -619,6 +666,16 @@ func asBool(v interface{}) bool {
 	b, _ := v.(bool)
 	return b
 }
+
+// eqSep renders the separator of an `opt_equal` value as it appeared in the
+// source: "=" for `ENGINE = InnoDB`, "" for the bare `ENGINE InnoDB` form.
+func eqSep(v interface{}) string {
+	if asBool(v) {
+		return "="
+	}
+	return ""
+}
+
 func asStr(v interface{}) string {
 	s, _ := v.(string)
 	return s
@@ -733,6 +790,11 @@ func buildColumnDef(name interface{}, dt interface{}, attrs interface{}) *ast.Co
 		cd.ColumnFormat = a.columnFormat
 		cd.Storage = a.storage
 		cd.BinaryAttr = a.binaryAttr
+		cd.Visible = a.visible
+		cd.CheckName = a.checkName
+		cd.CheckEnforced = a.checkEnforced
+		cd.EngineAttr = a.engineAttr
+		cd.SecondaryAttr = a.secondaryAttr
 	}
 	return cd
 }
@@ -1008,6 +1070,21 @@ func mergeAttrs(a, b *colAttrs) *colAttrs {
 	if b.invisible {
 		a.invisible = true
 	}
+	if b.visible {
+		a.visible = true
+	}
+	if b.checkName != "" {
+		a.checkName = b.checkName
+	}
+	if b.checkEnforced != "" {
+		a.checkEnforced = b.checkEnforced
+	}
+	if b.engineAttr != "" {
+		a.engineAttr = b.engineAttr
+	}
+	if b.secondaryAttr != "" {
+		a.secondaryAttr = b.secondaryAttr
+	}
 	if b.hasGenerated {
 		a.hasGenerated = true
 		a.generated = b.generated
@@ -1049,4 +1126,86 @@ func variableText(v *ast.Variable) string {
 		return "@@" + v.Name
 	}
 	return "@" + v.Name
+}
+
+// asCTEs converts a parsed CTE list into its AST form.
+func asCTEs(v interface{}) []*ast.CTE {
+	c, _ := v.([]*ast.CTE)
+	return c
+}
+
+// asWith converts a parsed WITH clause into its AST form, nil when absent.
+func asWith(v interface{}) *ast.WithClause {
+	w, _ := v.(*ast.WithClause)
+	return w
+}
+
+// appendFeature accumulates one routine characteristic, preserving source order.
+func appendFeature(v interface{}, f ast.RoutineFeature) []ast.RoutineFeature {
+	cur, _ := v.([]ast.RoutineFeature)
+	return append(cur, f)
+}
+
+// asUserSpec converts a parsed user_spec into its AST form.
+func asUserSpec(v interface{}) ast.UserSpec {
+	u, _ := v.(ast.UserSpec)
+	return u
+}
+
+// userSpecText renders a user/host pair in the canonical quoted form
+// ('u'@'h'), which is what DEFINER clauses carry.
+func userSpecText(u ast.UserSpec) string {
+	s := "'" + strings.ReplaceAll(u.Name, "'", "''") + "'"
+	if u.HasHost {
+		s += "@'" + strings.ReplaceAll(u.Host, "'", "''") + "'"
+	}
+	return s
+}
+
+// createOpts accumulates the CREATE prefix options shared by routines,
+// triggers, events and views: ALGORITHM=, DEFINER= and SQL SECURITY.
+type createOpts struct {
+	algorithm string
+	definer   string
+	security  string
+}
+
+func asCreateOpts(v interface{}) createOpts {
+	o, _ := v.(createOpts)
+	return o
+}
+
+// mergeCreateOpts folds one option into the accumulated set.
+func mergeCreateOpts(cur, next interface{}) createOpts {
+	a := asCreateOpts(cur)
+	b := asCreateOpts(next)
+	if b.algorithm != "" {
+		a.algorithm = b.algorithm
+	}
+	if b.definer != "" {
+		a.definer = b.definer
+	}
+	if b.security != "" {
+		a.security = b.security
+	}
+	return a
+}
+
+// indexKind is the optional UNIQUE/FULLTEXT/SPATIAL qualifier of CREATE INDEX.
+type indexKind struct {
+	unique   bool
+	fulltext bool
+	spatial  bool
+}
+
+// asRoutineFeatures converts a parsed routine characteristic list.
+func asRoutineFeatures(v interface{}) []ast.RoutineFeature {
+	f, _ := v.([]ast.RoutineFeature)
+	return f
+}
+
+// triggerOrder is the optional FOLLOWS/PRECEDES clause of a trigger.
+type triggerOrder struct {
+	kind string
+	ref  *ast.Identifier
 }

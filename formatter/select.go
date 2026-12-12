@@ -10,6 +10,7 @@ func (f *formatter) selectStmt(v *ast.SelectStmt) {
 	if v == nil {
 		return
 	}
+	f.withClause(v.With)
 	for i, body := range v.Bodies {
 		if i > 0 {
 			op := v.SetOps[i-1]
@@ -50,6 +51,42 @@ func (f *formatter) selectStmt(v *ast.SelectStmt) {
 		}
 	}
 }
+
+// withClause renders the leading `WITH [RECURSIVE] name [(cols)] AS (select), ...`
+// of a statement, and nothing when the statement has no CTEs.
+func (f *formatter) withClause(w *ast.WithClause) {
+	if w == nil || len(w.CTEs) == 0 {
+		return
+	}
+	f.raw("WITH ")
+	if w.Recursive {
+		f.raw("RECURSIVE ")
+	}
+	for i, c := range w.CTEs {
+		if i > 0 {
+			f.raw(", ")
+			if f.opts.Pretty {
+				f.nl()
+			}
+		}
+		f.raw(f.ident(c.Name))
+		if len(c.Columns) > 0 {
+			f.raw(" (")
+			for j, col := range c.Columns {
+				if j > 0 {
+					f.raw(", ")
+				}
+				f.raw(f.ident(col))
+			}
+			f.raw(")")
+		}
+		f.raw(" AS (")
+		f.selectStmt(c.Select)
+		f.raw(")")
+	}
+	f.nl()
+}
+
 func (f *formatter) selectBody(b *ast.SelectBody) {
 	f.raw("SELECT ")
 	if b.Distinct {
@@ -63,6 +100,15 @@ func (f *formatter) selectBody(b *ast.SelectBody) {
 			}
 		}
 		f.projectItem(&it)
+	}
+	if len(b.IntoVars) > 0 {
+		f.raw(" INTO ")
+		for i, vr := range b.IntoVars {
+			if i > 0 {
+				f.raw(", ")
+			}
+			f.raw(f.variableString(vr))
+		}
 	}
 	f.depth++
 	if len(b.From) > 0 {
@@ -191,6 +237,9 @@ func (f *formatter) tableRef(r *ast.TableRef) {
 	}
 	switch r.RefKind {
 	case ast.RefTable:
+		if r.Only {
+			f.raw("ONLY ")
+		}
 		f.raw(f.ident(r.Name))
 		if len(r.Partitions) > 0 {
 			f.partitionNames(r.Partitions, "PARTITION")
@@ -203,6 +252,11 @@ func (f *formatter) tableRef(r *ast.TableRef) {
 		}
 		if len(r.IndexHints) > 0 {
 			f.indexHints(r.IndexHints)
+		}
+	case ast.RefJsonTable:
+		f.jsonTable(r.JsonTable)
+		if r.HasAlias {
+			f.printf(" AS %s", f.quoteIfNeeded(r.Alias))
 		}
 	case ast.RefSubquery:
 		if r.Lateral {
@@ -233,6 +287,30 @@ func (f *formatter) tableRef(r *ast.TableRef) {
 		}
 	}
 }
+
+// jsonTable 渲染 JSON_TABLE(expr, 'path' COLUMNS (col type PATH 'path' ...)).
+func (f *formatter) jsonTable(j *ast.JsonTableSpec) {
+	if j == nil {
+		return
+	}
+	f.raw("JSON_TABLE(")
+	f.expr(j.Expr)
+	f.printf(", %s COLUMNS (", f.stringLiteral(j.Path))
+	for i, c := range j.Columns {
+		if i > 0 {
+			f.raw(", ")
+		}
+		f.printf("%s %s PATH %s", f.quoteIfNeeded(c.Name), c.Type, f.stringLiteral(c.Path))
+		if c.OnEmpty != "" {
+			f.printf(" %s ON EMPTY", c.OnEmpty)
+		}
+		if c.OnError != "" {
+			f.printf(" %s ON ERROR", c.OnError)
+		}
+	}
+	f.raw("))")
+}
+
 func (f *formatter) indexHints(hints []ast.IndexHint) {
 	for _, h := range hints {
 		f.raw(" ")
